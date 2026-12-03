@@ -87,7 +87,7 @@ class MainActivity : ComponentActivity() {
             orientation = LinearLayout.VERTICAL; fitsSystemWindows = true; setBackgroundColor(BG)
         }
         val bar = LinearLayout(this)
-        listOf("Live TV", "Football", "Camera", "WiFi", "Tuner", "Update").forEachIndexed { i, title ->
+        listOf("Live TV", "Football", "Camera", "WiFi", "Tuner", "Update", "FIFA+").forEachIndexed { i, title ->
             val b = button(title) { show(i) }
             tabButtons.add(b)
             bar.addView(b, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { setMargins(6, 8, 6, 8) })
@@ -119,7 +119,7 @@ class MainActivity : ComponentActivity() {
         tab = i
         content.removeAllViews()
         tabButtons.forEachIndexed { n, b -> paint(b, n == i) }
-        when (i) { 0 -> liveTv(false); 1 -> liveTv(true); 2 -> camera(); 3 -> wifi(); 4 -> tuner(); else -> update() }
+        when (i) { 0 -> liveTv(false); 1 -> liveTv(true); 2 -> camera(); 3 -> wifi(); 4 -> tuner(); 5 -> update(); else -> fifa() }
     }
 
     private fun text(value: String) = TextView(this).apply { text = value; textSize = 16f; setPadding(32, 16, 32, 16) }
@@ -470,6 +470,17 @@ class MainActivity : ComponentActivity() {
         options.visibility = if (channels.isEmpty() && !football) View.VISIBLE else View.GONE
         add(options); add(list, 1f)
         fillGroups()
+    }
+
+    // ---- FIFA+ on DAZN ----
+    private fun fifa() {
+        add(text("FIFA+ content is on DAZN. Sign in with your DAZN account. It plays in the DAZN app or website, " +
+            "and what is free or available depends on DAZN and your country."))
+        add(button("Open FIFA+ on DAZN") {
+            val app = packageManager.getLaunchIntentForPackage("com.dazn")
+            if (app != null) open(app) else web("https://www.dazn.com")
+        })
+        add(button("Get the DAZN app") { web("https://play.google.com/store/apps/details?id=com.dazn") })
     }
 
     // ---- Updates from GitHub releases ----

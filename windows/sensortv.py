@@ -217,6 +217,16 @@ def find_vlc():
     return next((p for p in (os.path.join(f, "vlc.exe") for f in folders) if os.path.isfile(p)), None)
 
 
+def open_dazn():
+    """Opens DAZN in an app-style Edge window, or the default browser."""
+    for variable in ("ProgramFiles(x86)", "ProgramFiles"):
+        edge = os.path.join(os.environ.get(variable, ""), "Microsoft", "Edge", "Application", "msedge.exe")
+        if os.path.isfile(edge):
+            subprocess.Popen([edge, "--app=https://www.dazn.com"])
+            return
+    webbrowser.open("https://www.dazn.com")
+
+
 def newer_release(data):
     """(build number, asset) if the GitHub release is newer than this build, else None."""
     m = re.fullmatch(r"build-(\d+)", data.get("tag_name", ""))
@@ -283,7 +293,7 @@ class App(tk.Tk):
         self.build_player()
 
         self.pages, self.nav = {}, {}
-        for title, build in (("Live TV", self.live_tv), ("Football", self.football),
+        for title, build in (("Live TV", self.live_tv), ("Football", self.football), ("FIFA+", self.fifa),
                              ("Broadcast TV", self.broadcast), ("Radio", self.radio), ("WiFi", self.wifi),
                              ("Devices", self.devices), ("Camera", self.camera),
                              ("Update", self.update_tab)):
@@ -559,6 +569,11 @@ class App(tk.Tk):
         button(f, "Play", play, True).pack(side="bottom", anchor="w", pady=(8, 0))
         box.pack(fill="both", expand=True)
         self.refresh_football = lambda: fill([c for c in self.channels if is_football(c[0], c[2])])
+
+    def fifa(self, f):
+        label(f, "FIFA+ content is on DAZN. Sign in with your DAZN account. It plays in DAZN's own window, "
+                 "and what is free or available depends on DAZN and your country.", color=MUTED).pack(fill="x")
+        button(f, "Open FIFA+ on DAZN", open_dazn, True).pack(fill="x", pady=10)
 
     def broadcast(self, f):
         label(f, "Scans UHF channels 21-48. Needs a USB DVB-T2 tuner with Windows drivers and an antenna. "

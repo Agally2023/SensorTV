@@ -10,6 +10,8 @@
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <uses-feature android:name="android.hardware.usb.host" android:required="false" />
 
+    <queries><package android:name="com.dazn" /></queries>
+
     <!-- Many public IPTV streams are plain http. -->
     <application
         android:label="SensorTV"
