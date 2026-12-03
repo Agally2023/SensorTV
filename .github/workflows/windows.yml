@@ -9,7 +9,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
-      - run: pip install pyinstaller opencv-python
+      - run: choco install vlc -y --no-progress
+      - run: pip install pyinstaller opencv-python python-vlc
       - run: pyinstaller --onefile --windowed --name SensorTV windows/sensortv.py
       - name: Self-test the exe
         shell: pwsh

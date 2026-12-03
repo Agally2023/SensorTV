@@ -21,5 +21,5 @@ The GitHub build has logging off.
 
 ## Windows
 Download the **SensorTV-windows** artifact from the latest **Build Windows app** run in the Actions tab.
-Install [VLC](https://www.videolan.org) for TV playback. Broadcast TV needs a DVB-T2 tuner; radio needs an
+Install 64-bit [VLC](https://www.videolan.org); SensorTV uses it for its built-in player. Broadcast TV needs a DVB-T2 tuner; radio needs an
 RTL-SDR dongle and SDR software. Connect only to networks and devices you own or may use.
