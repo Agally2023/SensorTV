@@ -14,7 +14,7 @@ jobs:
       - name: Stamp build number
         shell: pwsh
         run: (Get-Content windows/sensortv.py) -replace '^VERSION = 0 ', "VERSION = $env:GITHUB_RUN_NUMBER " | Set-Content windows/sensortv.py -Encoding utf8
-      - run: pyinstaller --onefile --windowed --name SensorTV windows/sensortv.py
+      - run: pyinstaller --onefile --windowed --name SensorTV --icon windows/sensortv.ico --add-data "windows/sensortv.ico;." windows/sensortv.py
       - name: Bundle VLC beside the app
         shell: pwsh
         run: |

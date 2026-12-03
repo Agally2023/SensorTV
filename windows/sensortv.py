@@ -160,7 +160,28 @@ def latest_release():
     return max(found, key=lambda x: x[0]) if found else None
 
 
+UPDATE_ROOT = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "SensorTV")
+UPDATE_LOCK = threading.Lock()
+
+
+def installed_newer(root):
+    """The newest already-installed build that is newer than this one, or None."""
+    found = []
+    for name in os.listdir(root) if os.path.isdir(root) else []:
+        m = re.fullmatch(r"build-(\d+)", name)
+        exe = os.path.join(root, name, "SensorTV.exe")
+        if m and int(m.group(1)) > VERSION and os.path.isfile(exe):
+            found.append((int(m.group(1)), exe))
+    return max(found)[1] if found else None
+
+
 def install_update(number, asset, root, progress=lambda percent: None):
+    with UPDATE_LOCK:
+        ready = os.path.join(root, f"build-{number}", "SensorTV.exe")
+        return ready if os.path.isfile(ready) else download_build(number, asset, root, progress)
+
+
+def download_build(number, asset, root, progress):
     """Downloads, verifies and extracts a build into its own folder. Returns the new exe."""
     os.makedirs(root, exist_ok=True)
     archive = os.path.join(root, f"SensorTV-build-{number}.zip")
@@ -179,14 +200,16 @@ def install_update(number, asset, root, progress=lambda percent: None):
         os.remove(archive)
         raise OSError("Download was incomplete or altered. Try again.")
     folder = os.path.join(root, f"build-{number}")
+    partial = folder + ".part"  # renamed only once complete, so a half update never runs
+    shutil.rmtree(partial, ignore_errors=True)
     shutil.rmtree(folder, ignore_errors=True)
     with zipfile.ZipFile(archive) as z:
-        z.extractall(folder)
+        z.extractall(partial)
     os.remove(archive)
-    exe = os.path.join(folder, "SensorTV.exe")
-    if not os.path.isfile(exe):
+    if not os.path.isfile(os.path.join(partial, "SensorTV.exe")):
         raise OSError("The download did not contain SensorTV.exe.")
-    return exe
+    os.rename(partial, folder)
+    return os.path.join(folder, "SensorTV.exe")
 
 
 def launch(exe, *args):
@@ -265,6 +288,10 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("SensorTV")
+        if sys.platform == "win32":
+            icon = os.path.join(getattr(sys, "_MEIPASS", APP_DIR), "sensortv.ico")
+            if os.path.isfile(icon):
+                self.iconbitmap(default=icon)
         scale = max(self.winfo_fpixels("1i") / 96, 1)
         self.geometry(f"{min(int(1200 * scale), self.winfo_screenwidth())}x{min(int(720 * scale), self.winfo_screenheight() - 80)}")
         self.minsize(980, 600)
@@ -760,9 +787,32 @@ class App(tk.Tk):
         button(f, "Pair or connect in Windows", lambda: os.startfile("ms-settings:bluetooth")).pack(side="bottom", fill="x", pady=2)
         box.pack(fill="both", expand=True)
 
+    def auto_update(self):
+        """Downloads and installs a newer build in the background; it takes over at the next start."""
+        result = []
+        def work():
+            try:
+                newest = latest_release()
+                if newest:
+                    install_update(*newest, UPDATE_ROOT)
+                    result.append(newest[0])
+            except Exception:
+                pass  # offline or GitHub unavailable: try again later
+        thread = threading.Thread(target=work, daemon=True)
+        thread.start()
+        def poll():
+            if thread.is_alive():
+                self.after(1000, poll)
+                return
+            if result:
+                self.title(f"SensorTV  -  build {result[0]} installed, restart to use it")
+            self.after(6 * 3600 * 1000, self.auto_update)
+        poll()
+
     def update_tab(self, f):
         label(f, f"Installed build: {VERSION}", color=MUTED).pack(fill="x")
-        status = label(f, "Update now downloads the newest build from GitHub and restarts into it.")
+        status = label(f, "Updates install automatically and apply the next time you open SensorTV. "
+                          "Update now applies one immediately.")
         status.pack(fill="x", pady=8)
         busy = []
         def update():
@@ -775,8 +825,7 @@ class App(tk.Tk):
                     newest = latest_release()
                     if not newest:
                         return "You have the latest build.", None
-                    root = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "SensorTV")
-                    exe = install_update(*newest, root, lambda p: progress.__setitem__(0, p))
+                    exe = install_update(*newest, UPDATE_ROOT, lambda p: progress.__setitem__(0, p))
                     return f"Build {newest[0]} installed in {os.path.dirname(exe)}", exe
                 except Exception as e:
                     return f"Update failed: {e}\nUse Open GitHub releases to download it manually.", None
@@ -896,7 +945,9 @@ def update_test():
             return
         raise
     assert newest, "no published build found"
-    exe = install_update(*newest, tempfile.mkdtemp())
+    root = tempfile.mkdtemp()
+    exe = install_update(*newest, root)
+    assert installed_newer(root) == exe and install_update(*newest, root) == exe
     process = launch(exe)
     time.sleep(20)
     running = process.poll() is None
@@ -936,4 +987,15 @@ if __name__ == "__main__":
     elif "--camera" in sys.argv:
         camera_window(float(sys.argv[-1]))
     else:
-        App().mainloop()
+        automatic = getattr(sys, "frozen", False) and VERSION > 0
+        newer = installed_newer(UPDATE_ROOT) if automatic else None
+        if newer:
+            try:
+                launch(newer)
+                sys.exit(0)
+            except OSError:
+                pass  # keep running this build
+        app = App()
+        if automatic:
+            app.after(3000, app.auto_update)
+        app.mainloop()

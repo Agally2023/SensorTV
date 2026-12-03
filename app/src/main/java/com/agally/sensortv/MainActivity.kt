@@ -98,6 +98,7 @@ class MainActivity : ComponentActivity() {
         root.addView(content, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         setContentView(root)
         onBackPressedDispatcher.addCallback(this, back)
+        if (savedInstanceState == null) autoCheck()
     }
 
     override fun onStart() { super.onStart(); show(tab) }
@@ -484,6 +485,40 @@ class MainActivity : ComponentActivity() {
     }
 
     // ---- Updates from GitHub releases ----
+    private fun newestRelease(): Pair<Int, JSONObject>? {
+        val c = URL("$RELEASES?per_page=100").openConnection()
+        c.connectTimeout = 15_000; c.readTimeout = 15_000
+        val a = JSONArray(c.getInputStream().bufferedReader().use { it.readText() })
+        return List(a.length()) { a.getJSONObject(it) }
+            .mapNotNull { r -> androidBuild(r.getString("tag_name"))?.let { it to r } }
+            .maxByOrNull { it.first }
+    }
+
+    private fun zipLink(release: JSONObject): String? {
+        val assets = release.getJSONArray("assets")
+        return List(assets.length()) { assets.getJSONObject(it) }
+            .firstOrNull { it.getString("name") == "SensorTV-android.zip" }
+            ?.getString("browser_download_url")
+    }
+
+    /** Checks at launch and offers a newer build without visiting the Update tab. */
+    private fun autoCheck() {
+        thread {
+            val newest = runCatching { newestRelease() }.getOrNull() ?: return@thread
+            runOnUiThread {
+                val link = zipLink(newest.second)
+                if (newest.first > BuildConfig.VERSION_CODE && link != null && !isFinishing && !isDestroyed) {
+                    android.app.AlertDialog.Builder(this)
+                        .setTitle("Update available")
+                        .setMessage("SensorTV build ${newest.first} is ready.")
+                        .setPositiveButton("Get update") { _, _ -> web(link) }
+                        .setNegativeButton("Later", null)
+                        .show()
+                }
+            }
+        }
+    }
+
     private fun update() {
         val mine = screen
         val status = text("Updates come from github.com/Agally2023/SensorTV.")
@@ -493,24 +528,14 @@ class MainActivity : ComponentActivity() {
         add(button("Check for updates") {
             status.text = "Checking GitHub..."
             thread {
-                val result = runCatching {
-                    val c = URL("$RELEASES?per_page=100").openConnection()
-                    c.connectTimeout = 15_000; c.readTimeout = 15_000
-                    val a = JSONArray(c.getInputStream().bufferedReader().use { it.readText() })
-                    List(a.length()) { a.getJSONObject(it) }
-                        .mapNotNull { r -> androidBuild(r.getString("tag_name"))?.let { it to r } }
-                        .maxByOrNull { it.first }
-                }
+                val result = runCatching { newestRelease() }
                 runOnUiThread {
                     if (mine != screen) return@runOnUiThread
                     result.onSuccess { newest ->
                         link = null
                         if (newest == null || newest.first <= BuildConfig.VERSION_CODE) status.text = "You have the latest build."
                         else {
-                            val assets = newest.second.getJSONArray("assets")
-                            link = List(assets.length()) { assets.getJSONObject(it) }
-                                .firstOrNull { it.getString("name") == "SensorTV-android.zip" }
-                                ?.getString("browser_download_url")
+                            link = zipLink(newest.second)
                             status.text = "Build ${newest.first} is available."
                         }
                     }.onFailure { status.text = "Could not check. Try again later." }
