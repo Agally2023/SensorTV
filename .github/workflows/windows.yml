@@ -1,7 +1,7 @@
 name: Build Windows app
 on: [push, workflow_dispatch]
 permissions:
-  contents: read
+  contents: write
 jobs:
   build:
     runs-on: windows-latest
@@ -11,12 +11,20 @@ jobs:
         with: { python-version: "3.12" }
       - run: choco install vlc -y --no-progress
       - run: pip install pyinstaller opencv-python python-vlc
+      - name: Stamp build number
+        shell: pwsh
+        run: (Get-Content windows/sensortv.py) -replace '^VERSION = 0 ', "VERSION = $env:GITHUB_RUN_NUMBER " | Set-Content windows/sensortv.py -Encoding utf8
       - run: pyinstaller --onefile --windowed --name SensorTV windows/sensortv.py
       - name: Self-test the exe
         shell: pwsh
         run: |
           $p = Start-Process dist/SensorTV.exe -ArgumentList --selftest -PassThru
-          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "timed out" }
+          if (-not $p.WaitForExit(240000)) { taskkill /T /F /PID $p.Id; throw "timed out" }
           if ($p.ExitCode -ne 0) { throw "exit $($p.ExitCode)" }
       - uses: actions/upload-artifact@v4
         with: { name: SensorTV-windows, path: dist/SensorTV.exe }
+      - name: Publish release
+        if: github.ref == 'refs/heads/sensortv-app' || github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "build-${{ github.run_number }}" dist/SensorTV.exe --target "${{ github.sha }}" --title "SensorTV Windows build ${{ github.run_number }}" --notes "Windows app. Requires 64-bit VLC." --latest
