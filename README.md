@@ -1,1 +1,20 @@
 # SensorTV
+
+Android app (Android 8+) with four tabs:
+
+- **Camera**: motion detection by frame differencing.
+- **WiFi**: rough motion estimate from signal-strength changes.
+- **Internet TV**: plays channels from an M3U playlist (needs internet). Only use streams you have the right to watch.
+- **Tuner**: identifies a USB DVB-T2 tuner. No video yet: that needs a driver for the specific model.
+
+## Get the APK on your phone
+1. Open the repo's **Actions** tab and the latest **Build APK** run.
+2. Download the **SensorTV-apk** artifact (sign in to GitHub), unzip it, and open `app-debug.apk`.
+3. Allow installs from your browser or file manager when Android asks.
+
+Each build is signed with a temporary debug key, so uninstall the old version before installing a new one.
+
+## Optional: log motion events to Supabase
+Run `supabase/schema.sql` in your project. For local builds, add `SUPABASE_URL` and `SUPABASE_KEY`
+(publishable or anon key, never the service role key) to `local.properties`.
+The GitHub build has logging off.
