@@ -18,8 +18,8 @@ android {
         applicationId = "com.agally.sensortv"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
+        versionName = "0.2.$versionCode"
         buildConfigField("String", "SUPABASE_URL", setting("SUPABASE_URL"))
         buildConfigField("String", "SUPABASE_KEY", setting("SUPABASE_KEY"))
     }
@@ -32,6 +32,7 @@ android {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     implementation("androidx.activity:activity-ktx:1.9.0")
     implementation("androidx.core:core-ktx:1.13.1")
     val camera = "1.3.4"

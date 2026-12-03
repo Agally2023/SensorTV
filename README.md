@@ -27,3 +27,6 @@ RTL-SDR dongle and SDR software. Connect only to networks and devices you own or
 Windows builds are also published under **Releases**; the app's Update tab checks there.
 
 Since build 7 the Windows zip includes VLC. Extract the whole zip and keep the `vlc` folder beside `SensorTV.exe`.
+
+## Android releases
+Android builds are published under Releases as `android-N` with `SensorTV-android.zip`. Uninstall the old version before updating.

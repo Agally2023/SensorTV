@@ -11,8 +11,40 @@ jobs:
         with: { distribution: temurin, java-version: "17" }
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: "8.7" }
-      - run: gradle assembleDebug --no-daemon
+      - run: gradle testDebugUnitTest assembleDebug --no-daemon
+      - run: cp app/build/outputs/apk/debug/app-debug.apk SensorTV.apk && zip SensorTV-android.zip SensorTV.apk
       - uses: actions/upload-artifact@v4
+        with: { name: SensorTV-apk, path: SensorTV-android.zip }
+  smoke:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: SensorTV-apk }
+      - run: unzip SensorTV-android.zip
+      - name: Allow hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
         with:
-          name: SensorTV-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          api-level: 34
+          arch: x86_64
+          script: |
+            adb install SensorTV.apk
+            adb shell am start -W -n com.agally.sensortv/.MainActivity
+            sleep 15
+            adb shell pidof com.agally.sensortv
+            test -z "$(adb logcat -d -b crash | grep com.agally.sensortv)"
+  release:
+    needs: [build, smoke]
+    if: github.ref == 'refs/heads/sensortv-app' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: SensorTV-apk }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "android-${{ github.run_number }}" SensorTV-android.zip --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "SensorTV Android build ${{ github.run_number }}" --notes "Unzip, then install SensorTV.apk." --latest=false

@@ -3,11 +3,27 @@ package com.agally.sensortv
 import kotlin.math.abs
 import kotlin.math.sqrt
 
-data class Channel(val name: String, val url: String)
+data class Channel(
+    val name: String,
+    val url: String,
+    val group: String = "",
+    val headers: Map<String, String> = emptyMap(),
+)
+
+fun isStream(url: String) = listOf("http://", "https://", "rtsp://", "rtmp://", "udp://", "rtp://")
+    .any { url.startsWith(it, ignoreCase = true) }
+
+fun isFootball(c: Channel) =
+    Regex("sport|football|soccer|futbol|fifa", RegexOption.IGNORE_CASE).containsMatchIn(c.name + " " + c.group)
+
+/** Build number from a release tag such as "android-12", or null. */
+fun androidBuild(tag: String): Int? = Regex("android-(\\d+)").matchEntire(tag)?.groupValues?.get(1)?.toIntOrNull()
 
 fun parseM3u(text: String): List<Channel> {
     val out = mutableListOf<Channel>()
     var name: String? = null
+    var group = ""
+    val headers = mutableMapOf<String, String>()
     for (raw in text.lineSequence()) {
         val line = raw.trim().removePrefix("﻿")
         if (line.startsWith("#EXTINF")) {
@@ -19,9 +35,15 @@ fun parseM3u(text: String): List<Channel> {
                 else if (line[i] == ',' && !quoted) { comma = i; break }
             }
             name = if (comma >= 0) line.substring(comma + 1).trim() else ""
+            group = Regex("group-title=\"([^\"]*)\"").find(line)?.groupValues?.get(1) ?: ""
+            headers.clear()
+        } else if (line.startsWith("#EXTVLCOPT:http-user-agent=")) {
+            headers["User-Agent"] = line.substringAfter('=')
+        } else if (line.startsWith("#EXTVLCOPT:http-referrer=")) {
+            headers["Referer"] = line.substringAfter('=')
         } else if (line.isNotEmpty() && !line.startsWith("#")) {
             val n = name
-            if (n != null) out.add(Channel(n.ifEmpty { line }, line))
+            if (n != null) out.add(Channel(n.ifEmpty { line }, line, group, headers.toMap()))
             name = null
         }
     }

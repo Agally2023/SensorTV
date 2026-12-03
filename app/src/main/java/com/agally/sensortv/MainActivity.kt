@@ -2,6 +2,14 @@ package com.agally.sensortv
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.provider.Settings
+import android.text.Editable
+import android.text.TextWatcher
 import android.content.pm.PackageManager
 import android.hardware.usb.UsbManager
 import android.net.ConnectivityManager
@@ -15,6 +23,13 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowManager
 import android.widget.*
+import androidx.activity.OnBackPressedCallback
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
@@ -33,7 +48,24 @@ import java.net.URL
 import java.util.concurrent.Executors
 import kotlin.concurrent.thread
 
+private const val PLAYLIST = "https://iptv-org.github.io/iptv/countries/ke.m3u"
+private const val RELEASES = "https://api.github.com/repos/Agally2023/SensorTV/releases"
+private val BG = Color.parseColor("#0B1020")
+private val CARD = Color.parseColor("#1B2540")
+private val ACCENT = Color.parseColor("#4F7CFF")
+
 class MainActivity : ComponentActivity() {
+    private var channels = listOf<Channel>()
+    private lateinit var tabBar: View
+    private val tabButtons = mutableListOf<Button>()
+    private var exitFullscreen: (() -> Unit)? = null
+    private val back = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() { exitFullscreen?.invoke() }
+    }
+    private val askLocation = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        if (it[Manifest.permission.ACCESS_FINE_LOCATION] == true) show(tab)
+        else toast("Precise location is needed to list WiFi networks")
+    }
     private lateinit var content: LinearLayout
     private val handler = Handler(Looper.getMainLooper())
     private val analysisThread = Executors.newSingleThreadExecutor()
@@ -44,21 +76,27 @@ class MainActivity : ComponentActivity() {
     @Volatile private var sensitivity = 50
 
     private val askCamera = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
-        if (it) show(0) else toast("Camera permission is needed for this tab")
+        if (it) show(2) else toast("Camera permission is needed for this tab")
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         tab = savedInstanceState?.getInt("tab") ?: 0
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; fitsSystemWindows = true }
-        val bar = LinearLayout(this)
-        listOf("Camera", "WiFi", "Internet TV", "Tuner").forEachIndexed { i, title ->
-            bar.addView(button(title) { show(i) }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; fitsSystemWindows = true; setBackgroundColor(BG)
         }
-        content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        root.addView(bar)
+        val bar = LinearLayout(this)
+        listOf("Live TV", "Football", "Camera", "WiFi", "Tuner", "Update").forEachIndexed { i, title ->
+            val b = button(title) { show(i) }
+            tabButtons.add(b)
+            bar.addView(b, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { setMargins(6, 8, 6, 8) })
+        }
+        tabBar = HorizontalScrollView(this).apply { addView(bar) }
+        content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(16, 0, 16, 0) }
+        root.addView(tabBar)
         root.addView(content, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         setContentView(root)
+        onBackPressedDispatcher.addCallback(this, back)
     }
 
     override fun onStart() { super.onStart(); show(tab) }
@@ -67,6 +105,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() { analysisThread.shutdown(); super.onDestroy() }
 
     private fun release() {
+        exitFullscreen?.invoke()
         screen++
         handler.removeCallbacksAndMessages(null)
         cameraProvider?.unbindAll()
@@ -78,13 +117,27 @@ class MainActivity : ComponentActivity() {
         release()
         tab = i
         content.removeAllViews()
-        when (i) { 0 -> camera(); 1 -> wifi(); 2 -> internetTv(); else -> tuner() }
+        tabButtons.forEachIndexed { n, b -> paint(b, n == i) }
+        when (i) { 0 -> liveTv(false); 1 -> liveTv(true); 2 -> camera(); 3 -> wifi(); 4 -> tuner(); else -> update() }
     }
 
     private fun text(value: String) = TextView(this).apply { text = value; textSize = 16f; setPadding(32, 16, 32, 16) }
     private fun button(title: String, action: () -> Unit) = Button(this).apply {
-        text = title; isAllCaps = false; textSize = 12f; setOnClickListener { action() }
+        text = title; isAllCaps = false; textSize = 13f; setTextColor(Color.WHITE); stateListAnimator = null
+        setPadding(28, 12, 28, 12); minWidth = 0; minimumWidth = 0
+        paint(this, false)
+        setOnClickListener { action() }
     }
+    private fun paint(b: Button, selected: Boolean) {
+        b.background = GradientDrawable().apply { cornerRadius = 24f; setColor(if (selected) ACCENT else CARD) }
+    }
+    private fun row(vararg buttons: Button) = LinearLayout(this).apply {
+        buttons.forEach { addView(it, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { setMargins(4, 4, 4, 4) }) }
+    }
+    private fun open(intent: Intent) {
+        try { startActivity(intent) } catch (e: Exception) { toast("No app can open this") }
+    }
+    private fun web(url: String) = open(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
     private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_LONG).show()
     private fun add(v: View, weight: Float = 0f) =
         content.addView(v, LinearLayout.LayoutParams(MATCH_PARENT, if (weight > 0) 0 else WRAP_CONTENT, weight))
@@ -156,7 +209,34 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // ---- WiFi signal motion (crude) ----
+    // ---- WiFi networks and signal motion (crude) ----
+    @Suppress("DEPRECATION", "MissingPermission")
+    private fun networks(wm: WifiManager) {
+        val list = ListView(this)
+        val note = text("Tap a network to connect in Android settings.")
+        add(button("Scan nearby networks") {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                askLocation.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+            } else {
+                val mine = screen
+                note.text = "Scanning..."
+                wm.startScan()
+                handler.postDelayed({
+                    if (mine == screen) {
+                        val found = wm.scanResults.filter { it.SSID.isNotEmpty() }.sortedByDescending { it.level }.distinctBy { it.SSID }
+                        list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, found.map { "${it.SSID}   ${it.level} dBm" })
+                        note.text = if (found.isEmpty()) "None listed. Turn on WiFi and Location." else "${found.size} networks. Tap one to connect."
+                    }
+                }, 4000)
+            }
+        })
+        add(note); add(list, 1f)
+        list.setOnItemClickListener { _, _, _, _ ->
+            open(Intent(if (android.os.Build.VERSION.SDK_INT >= 29) Settings.Panel.ACTION_WIFI else Settings.ACTION_WIFI_SETTINGS))
+        }
+        add(button("Bluetooth settings") { open(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) })
+    }
+
     @Suppress("DEPRECATION")
     private fun wifi() {
         keepOn()
@@ -166,6 +246,7 @@ class MainActivity : ComponentActivity() {
         add(text("Sensitivity")); add(slider(level) { level = it }); add(status); add(text(logNote()))
         val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        networks(wm)
         val readings = ArrayDeque<Int>()
         handler.post(object : Runnable {
             override fun run() {
@@ -188,58 +269,222 @@ class MainActivity : ComponentActivity() {
         })
     }
 
-    // ---- Internet TV ----
-    private fun internetTv() {
-        keepOn()
-        val prefs = getPreferences(Context.MODE_PRIVATE)
-        val url = EditText(this).apply {
-            setSingleLine()
-            setText(prefs.getString("playlist", "https://iptv-org.github.io/iptv/countries/ke.m3u"))
+    // ---- Live TV and football ----
+    private fun favorites(): List<Channel> = runCatching {
+        val a = JSONArray(getPreferences(Context.MODE_PRIVATE).getString("favorites", "[]"))
+        List(a.length()) { a.getJSONObject(it) }.map { o ->
+            val h = o.optJSONObject("headers") ?: JSONObject()
+            Channel(o.getString("name"), o.getString("url"), o.optString("group"),
+                h.keys().asSequence().associateWith { h.getString(it) })
         }
-        val status = text("Press Load channels.")
+    }.getOrDefault(emptyList())
+
+    private fun saveFavorites(list: List<Channel>) {
+        val a = JSONArray()
+        list.forEach {
+            a.put(JSONObject().put("name", it.name).put("url", it.url).put("group", it.group)
+                .put("headers", JSONObject(it.headers)))
+        }
+        getPreferences(Context.MODE_PRIVATE).edit().putString("favorites", a.toString()).apply()
+    }
+
+    private fun reachable(c: Channel): Boolean {
+        if (!c.url.startsWith("http", ignoreCase = true)) return true
+        return runCatching {
+            val h = URL(c.url).openConnection() as HttpURLConnection
+            h.connectTimeout = 8_000; h.readTimeout = 8_000
+            c.headers.forEach { (k, v) -> h.setRequestProperty(k, v) }
+            try {
+                h.responseCode in 200..299 && h.contentType?.startsWith("text/html") != true
+            } finally { h.disconnect() }
+        }.getOrDefault(false)
+    }
+
+    private fun liveTv(football: Boolean) {
+        keepOn()
+        val mine = screen
+        val prefs = getPreferences(Context.MODE_PRIVATE)
+        val status = text(if (channels.isEmpty()) "Load a playlist in Live TV." else "Tap a channel. Hold to add or remove a favorite.")
         val video = PlayerView(this)
         val list = ListView(this)
-        val exo = ExoPlayer.Builder(this).build()
+        val search = EditText(this).apply { hint = "Search"; setSingleLine() }
+        val groups = Spinner(this)
+        val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
+        val exo = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(this, http))).build()
         player = exo
         video.player = exo
+        var shown = listOf<Channel>()
+        var current: Channel? = null
+        var retries = 0
+
+        fun play(c: Channel) {
+            handler.removeCallbacksAndMessages(null)
+            current = c; retries = 0; status.text = c.name
+            http.setUserAgent(c.headers["User-Agent"])
+            http.setDefaultRequestProperties(c.headers.filterKeys { it != "User-Agent" })
+            exo.setMediaItem(MediaItem.fromUri(c.url)); exo.prepare(); exo.play()
+        }
         exo.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
-                status.text = "This stream did not play (${error.errorCodeName}). Try another."
+                if (retries < 2) {
+                    retries++
+                    status.text = "${current?.name}: reconnecting ($retries of 2)"
+                    handler.postDelayed({ exo.seekToDefaultPosition(); exo.prepare() }, 3000)
+                } else status.text = "${current?.name}: did not play (${error.errorCodeName}). Try Open in VLC."
             }
         })
-        fun play(c: Channel) {
-            status.text = c.name
-            exo.setMediaItem(MediaItem.fromUri(c.url)); exo.prepare(); exo.play()
-            prefs.edit().putString("lastName", c.name).putString("lastUrl", c.url).apply()
+
+        fun refresh() {
+            val selected = groups.selectedItem as? String ?: "All groups"
+            val pool = if (selected == "Favorites") favorites() else channels
+            shown = pool.filter {
+                (!football || isFootball(it)) && it.name.contains(search.text, ignoreCase = true) &&
+                    (selected == "All groups" || selected == "Favorites" || it.group == selected)
+            }
+            list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, shown.map { it.name })
         }
-        add(url)
-        add(button("Load channels") {
-            val address = url.text.toString().trim()
-            status.text = "Loading..."
-            val mine = screen
+        fun fillGroups() {
+            val names = listOf("All groups", "Favorites") + channels.map { it.group }.filter { it.isNotEmpty() }.distinct().sorted()
+            groups.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, names)
+            refresh()
+        }
+        fun step(delta: Int) {
+            if (shown.isEmpty()) return
+            val i = shown.indexOf(current)
+            play(shown[if (i < 0) 0 else (i + delta + shown.size) % shown.size])
+        }
+        list.setOnItemClickListener { _, _, i, _ -> play(shown[i]) }
+        list.setOnItemLongClickListener { _, _, i, _ ->
+            val c = shown[i]
+            val saved = favorites()
+            val had = saved.any { it.url == c.url }
+            saveFavorites(if (had) saved.filter { it.url != c.url } else saved + c)
+            toast(if (had) "Removed from favorites" else "Added to favorites")
+            refresh(); true
+        }
+        search.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = refresh()
+            override fun afterTextChanged(s: Editable?) {}
+        })
+        groups.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: AdapterView<*>?, v: View?, i: Int, id: Long) = refresh()
+            override fun onNothingSelected(p: AdapterView<*>?) {}
+        }
+
+        val hidden = mutableListOf<View>()
+        fun fullscreen() {
+            hidden.addAll((0 until content.childCount).map { content.getChildAt(it) }
+                .filter { it !== video && it.visibility == View.VISIBLE })
+            hidden.add(tabBar)
+            hidden.forEach { it.visibility = View.GONE }
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            back.isEnabled = true
+            exitFullscreen = {
+                hidden.forEach { it.visibility = View.VISIBLE }; hidden.clear()
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+                back.isEnabled = false; exitFullscreen = null
+            }
+        }
+
+        add(video, 1f)
+        add(row(button("Previous") { step(-1) }, button("Next") { step(1) }, button("Full screen") { fullscreen() }))
+        add(button("Open in VLC") {
+            val c = current
+            if (c == null) toast("Choose a channel first") else {
+                exo.pause()
+                open(Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(c.url), "video/*").setPackage("org.videolan.vlc"))
+            }
+        })
+        add(status)
+        if (football) {
+            add(row(button("FIFA+ on DAZN") { web("https://www.dazn.com") },
+                button("SuperSport") { web("https://supersport.com") }, button("DStv") { web("https://www.dstv.com") }))
+        } else {
+            val url = EditText(this).apply { setSingleLine(); setText(prefs.getString("playlist", PLAYLIST)) }
+            val load = button("Load channels") {
+                val address = url.text.toString().trim()
+                status.text = "Loading..."
+                thread {
+                    val result = runCatching {
+                        val c = URL(address).openConnection()
+                        c.connectTimeout = 15_000; c.readTimeout = 15_000
+                        parseM3u(c.getInputStream().bufferedReader().use { it.readText() }).filter { isStream(it.url) }
+                    }
+                    runOnUiThread {
+                        if (mine != screen) return@runOnUiThread
+                        result.onSuccess {
+                            channels = it
+                            prefs.edit().putString("playlist", address).apply()
+                            status.text = "${it.size} channels. Hold one to add a favorite."
+                            fillGroups()
+                        }.onFailure { status.text = "Could not load the playlist. Check your connection and the address." }
+                    }
+                }
+            }
+            val working = button("Show working only") {}
+            working.setOnClickListener {
+                val pool = channels
+                if (pool.isEmpty()) return@setOnClickListener
+                working.isEnabled = false; status.text = "Checking ${pool.size} channels..."
+                thread {
+                    val workers = Executors.newFixedThreadPool(16)
+                    val good = pool.map { c -> c to workers.submit<Boolean> { reachable(c) } }
+                        .filter { it.second.get() }.map { it.first }
+                    workers.shutdown()
+                    runOnUiThread {
+                        if (mine != screen || pool !== channels) return@runOnUiThread
+                        channels = good; working.isEnabled = true
+                        status.text = "${good.size} of ${pool.size} answered. Load channels restores all."
+                        fillGroups()
+                    }
+                }
+            }
+            add(url); add(row(load, working))
+        }
+        add(search); add(groups); add(list, 1f)
+        fillGroups()
+    }
+
+    // ---- Updates from GitHub releases ----
+    private fun update() {
+        val mine = screen
+        val status = text("Updates come from github.com/Agally2023/SensorTV.")
+        var link: String? = null
+        add(text("Installed build: ${BuildConfig.VERSION_CODE}"))
+        add(status)
+        add(button("Check for updates") {
+            status.text = "Checking GitHub..."
             thread {
                 val result = runCatching {
-                    val c = URL(address).openConnection()
+                    val c = URL("$RELEASES?per_page=100").openConnection()
                     c.connectTimeout = 15_000; c.readTimeout = 15_000
-                    parseM3u(c.getInputStream().bufferedReader().use { it.readText() })
+                    val a = JSONArray(c.getInputStream().bufferedReader().use { it.readText() })
+                    List(a.length()) { a.getJSONObject(it) }
+                        .mapNotNull { r -> androidBuild(r.getString("tag_name"))?.let { it to r } }
+                        .maxByOrNull { it.first }
                 }
                 runOnUiThread {
                     if (mine != screen) return@runOnUiThread
-                    result.onSuccess { channels ->
-                        prefs.edit().putString("playlist", address).apply()
-                        status.text = "${channels.size} channels"
-                        list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, channels.map { it.name })
-                        list.setOnItemClickListener { _, _, i, _ -> play(channels[i]) }
-                    }.onFailure { status.text = "Could not load the playlist. Check your connection and the address." }
+                    result.onSuccess { newest ->
+                        link = null
+                        if (newest == null || newest.first <= BuildConfig.VERSION_CODE) status.text = "You have the latest build."
+                        else {
+                            val assets = newest.second.getJSONArray("assets")
+                            link = List(assets.length()) { assets.getJSONObject(it) }
+                                .firstOrNull { it.getString("name") == "SensorTV-android.zip" }
+                                ?.getString("browser_download_url")
+                            status.text = "Build ${newest.first} is available."
+                        }
+                    }.onFailure { status.text = "Could not check. Try again later." }
                 }
             }
         })
-        val lastUrl = prefs.getString("lastUrl", null)
-        if (lastUrl != null) {
-            val lastName = prefs.getString("lastName", "last channel") ?: "last channel"
-            add(button("Resume $lastName") { play(Channel(lastName, lastUrl)) })
-        }
-        add(status); add(video, 1f); add(list, 1f)
+        add(button("Download update (zip)") { link?.let { web(it) } ?: toast("Check for updates first") })
+        add(text("Unzip it in My Files. Uninstall the old SensorTV before installing the new APK (this clears favorites)."))
     }
 
     // ---- USB tuner ----
