@@ -1,5 +1,5 @@
 """SensorTV for Windows."""
-import concurrent.futures, hashlib, json, os, re, subprocess, sys, tempfile, threading, time, urllib.request, wave, webbrowser
+import concurrent.futures, hashlib, json, os, shutil, ssl, zipfile, re, subprocess, sys, tempfile, threading, time, urllib.request, wave, webbrowser
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
@@ -18,7 +18,8 @@ except (ImportError, OSError):
     vlc = None
 
 VERSION = 0  # set by the GitHub build
-RELEASES = "https://api.github.com/repos/Agally2023/SensorTV/releases/latest"
+RELEASES = "https://api.github.com/repos/Agally2023/SensorTV/releases?per_page=100"
+SCAN_LOG = os.path.join(os.environ.get("TEMP", "."), "SensorTV-scan.log")
 PLAYLIST = "https://iptv-org.github.io/iptv/countries/ke.m3u"
 
 
@@ -115,22 +116,87 @@ def parse_profiles(text):
 
 
 def probe(hz):
-    """Runs in its own process, so a stuck tuner driver cannot freeze the app. Exit 0 means signal."""
+    """Runs in its own process, so a stuck tuner driver cannot freeze the app.
+    Exit 0: DVB-T2 signal, 3: DVB-T signal, 1: nothing, 2: error."""
     code = 2
     try:
-        engine = vlc.Instance("--quiet", "--vout=dummy", "--aout=dummy")
+        engine = vlc.Instance("--vout=dummy", "--aout=dummy", "--verbose=2", "--file-logging", f"--logfile={SCAN_LOG}")
         player = engine.media_player_new()
-        player.set_media(engine.media_new(f"dvb-t2://frequency={hz}", ":dvb-bandwidth=8"))
-        player.play()
-        end = time.time() + 15
         code = 1
-        while time.time() < end:
-            if player.get_time() > 0:
-                code = 0
-                break
-            time.sleep(0.2)
+        for scheme, found in (("dvb-t2", 0), ("dvb-t", 3)):
+            player.set_media(engine.media_new(f"{scheme}://frequency={hz}", ":dvb-bandwidth=8"))
+            player.play()
+            end = time.time() + (15 if found == 0 else 8)
+            while time.time() < end and str(player.get_state()) != "State.Error":
+                if player.get_time() > 0:
+                    os._exit(found)
+                time.sleep(0.2)
+            if found == 0:
+                player.stop()
     finally:
         os._exit(code)  # skip VLC teardown, which can hang
+
+
+def find_tuners(text):
+    """Device names that look like a TV tuner."""
+    return [l.strip() for l in text.splitlines()
+            if re.search(r"DVB|ATSC|ISDB|BDA|tuner|TV stick|RTL28", l, re.I)]
+
+
+def fetch(url):
+    context = ssl.create_default_context()  # Windows certificates
+    try:
+        import certifi
+        context.load_verify_locations(certifi.where())  # plus a current public set
+    except ImportError:
+        pass
+    request = urllib.request.Request(url, headers={"User-Agent": "SensorTV"})
+    return urllib.request.urlopen(request, timeout=60, context=context)
+
+
+def latest_release():
+    with fetch(RELEASES) as r:
+        found = [x for x in map(newer_release, json.load(r)) if x]
+    return max(found, key=lambda x: x[0]) if found else None
+
+
+def install_update(number, asset, root, progress=lambda percent: None):
+    """Downloads, verifies and extracts a build into its own folder. Returns the new exe."""
+    os.makedirs(root, exist_ok=True)
+    archive = os.path.join(root, f"SensorTV-build-{number}.zip")
+    digest, size, done = hashlib.sha256(), asset["size"], 0
+    with fetch(asset["browser_download_url"]) as r, open(archive, "wb") as fh:
+        while True:
+            chunk = r.read(262144)
+            if not chunk:
+                break
+            fh.write(chunk)
+            digest.update(chunk)
+            done += len(chunk)
+            progress(done * 100 // max(size, 1))
+    expected = asset.get("digest") or ""
+    if done != size or (expected.startswith("sha256:") and digest.hexdigest() != expected[7:]):
+        os.remove(archive)
+        raise OSError("Download was incomplete or altered. Try again.")
+    folder = os.path.join(root, f"build-{number}")
+    shutil.rmtree(folder, ignore_errors=True)
+    with zipfile.ZipFile(archive) as z:
+        z.extractall(folder)
+    os.remove(archive)
+    exe = os.path.join(folder, "SensorTV.exe")
+    if not os.path.isfile(exe):
+        raise OSError("The download did not contain SensorTV.exe.")
+    return exe
+
+
+def launch(exe, *args):
+    environment = {k: v for k, v in os.environ.items()
+                   if not k.startswith(("PYTHON_VLC", "VLC_PLUGIN", "_PYI", "_MEI", "TCL_", "TK_"))}
+    environment["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    if sys.platform == "win32":
+        import ctypes
+        ctypes.windll.kernel32.SetDllDirectoryW(None)
+    return subprocess.Popen([exe, *args], env=environment, cwd=os.path.dirname(exe))
 
 
 def self_command(*args):
@@ -295,7 +361,7 @@ class App(tk.Tk):
             messagebox.showerror("SensorTV", "VLC was not found. Extract the whole zip again.")
             return
         self.stop()  # a tuner can only be used by one player
-        options = (":dvb-bandwidth=8",) if url.startswith("dvb-t2://") else self.stream_options.get(url, ())
+        options = (":dvb-bandwidth=8",) if url.startswith("dvb-t") else self.stream_options.get(url, ())
         subprocess.Popen([path, url, *options])
         self.now.configure(text=f"{name}: opened in VLC")
 
@@ -322,7 +388,7 @@ class App(tk.Tk):
         self.cancel_scan()
         self.current = channel
         url = channel[1]
-        if url.startswith("dvb-t2://"):
+        if url.startswith("dvb-t"):
             options = (":dvb-bandwidth=8", ":live-caching=2000")
         else:
             options = (":network-caching=5000", ":http-reconnect", *self.stream_options.get(url, ()))
@@ -506,7 +572,8 @@ class App(tk.Tk):
         rows = []
         def put(i, number, hz, state):
             keep = box.curselection()
-            rows[i] = (f"Channel {number}  {hz // 1_000_000} MHz  -  {state}", f"dvb-t2://frequency={hz}", "")
+            scheme = "dvb-t" if state.endswith("(DVB-T)") else "dvb-t2"
+            rows[i] = (f"Channel {number}  {hz // 1_000_000} MHz  -  {state}", f"{scheme}://frequency={hz}", "")
             fill(rows)
             for k in keep:
                 box.selection_set(k)
@@ -532,7 +599,7 @@ class App(tk.Tk):
                     return
                 if i == len(frequencies):
                     self.scanning = False
-                    rows.sort(key=lambda r: not r[0].endswith("SIGNAL"))
+                    rows.sort(key=lambda r: "SIGNAL" not in r[0])
                     fill(rows)
                     box.see(0)
                     status.configure(text=f"Scan finished. {len(found)} with signal." if found else
@@ -544,7 +611,7 @@ class App(tk.Tk):
                 status.configure(text=f"Checking {i + 1} of {len(frequencies)}. {len(found)} with signal. "
                                       "You can select any row to try it.")
                 process = self.probing = subprocess.Popen(self_command("--probe", str(hz)))
-                deadline = time.time() + 35
+                deadline = time.time() + 45
                 def poll():
                     if token is not self.token:
                         return
@@ -555,14 +622,35 @@ class App(tk.Tk):
                     if code is None and self.probing is process:
                         kill_tree(process)
                     self.probing = None
-                    if code == 0:
+                    if code in (0, 3):
                         found.append(hz)
-                    state = "SIGNAL" if code == 0 else "no signal" if code == 1 else "not checked" if not self.scanning else "tuner not responding"
+                    state = "SIGNAL" if code == 0 else "SIGNAL (DVB-T)" if code == 3 else "no signal" if code == 1 else "not checked" if not self.scanning else "tuner not responding"
                     put(i, number, hz, state)
                     next_one(i + 1)
                 poll()
             next_one(0)
         self.scan = scan
+        def detect():
+            status.configure(text="Looking for a tuner...")
+            def done(text):
+                tuners = find_tuners(text)
+                status.configure(text="Possible tuner: " + "; ".join(tuners) if tuners else
+                                 "No TV tuner detected. Plug in a DVB-T2 USB tuner and install its Windows driver.")
+            self.background(lambda: powershell("Get-PnpDevice -PresentOnly | ForEach-Object { $_.FriendlyName }"), done)
+        def scan_log():
+            try:
+                with open(SCAN_LOG, encoding="utf-8", errors="replace") as fh:
+                    text = fh.read()[-6000:]
+            except OSError:
+                text = "No scan log yet."
+            window = tk.Toplevel(self)
+            window.title("Scan log")
+            view = tk.Text(window, bg=PANEL, fg=FG, wrap="word")
+            view.insert("end", text)
+            view.pack(fill="both", expand=True)
+        extra = tk.Frame(f, bg=BG); extra.pack(fill="x", pady=(0, 6), before=status)
+        button(extra, "Detect tuner", detect).pack(side="left")
+        button(extra, "Scan log", scan_log).pack(side="left", padx=5)
         self.scan_rows = rows
         button(row, "Auto scan", scan, True).pack(side="left")
         button(row, "Stop scan", self.stop).pack(side="left", padx=5)
@@ -659,54 +747,43 @@ class App(tk.Tk):
 
     def update_tab(self, f):
         label(f, f"Installed build: {VERSION}", color=MUTED).pack(fill="x")
-        status = label(f, "Updates come from github.com/Agally2023/SensorTV.")
+        status = label(f, "Update now downloads the newest build from GitHub and restarts into it.")
         status.pack(fill="x", pady=8)
-        latest = []
-        def fetch(url):
-            return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "SensorTV"}), timeout=60)
-        def check():
-            status.configure(text="Checking GitHub...")
-            def read():
-                try:
-                    with fetch(RELEASES) as r:
-                        return newer_release(json.load(r))
-                except (OSError, ValueError) as e:
-                    return str(e)
-            def done(result):
-                latest.clear()
-                if isinstance(result, str):
-                    status.configure(text=f"Could not check: {result}")
-                elif result:
-                    latest.append(result)
-                    status.configure(text=f"Build {result[0]} is available.")
-                else:
-                    status.configure(text="You have the latest build.")
-            self.background(read, done)
-        def download():
-            if not latest:
-                status.configure(text="Check for updates first.")
+        busy = []
+        def update():
+            if busy:
                 return
-            number, asset = latest[0]
-            status.configure(text="Downloading...")
-            def save():
+            busy.append(True)
+            progress = [None]
+            def work():
                 try:
-                    with fetch(asset["browser_download_url"]) as r:
-                        data = r.read()
-                    digest = asset.get("digest") or ""
-                    if len(data) != asset["size"] or (digest.startswith("sha256:")
-                            and hashlib.sha256(data).hexdigest() != digest[7:]):
-                        return "Download was incomplete or altered. Nothing saved."
-                    folder = os.path.join(os.path.expanduser("~"), "Downloads")
-                    os.makedirs(folder, exist_ok=True)
-                    path = os.path.join(folder, f"SensorTV-build-{number}.zip")
-                    with open(path, "wb") as fh:
-                        fh.write(data)
-                    return f"Saved to {path}. Close this app, extract the zip and run SensorTV.exe."
-                except OSError as e:
-                    return f"Download failed: {e}"
-            self.background(save, lambda text: status.configure(text=text))
-        button(f, "Check for updates", check, True).pack(fill="x", pady=2)
-        button(f, "Download update", download).pack(fill="x", pady=2)
+                    newest = latest_release()
+                    if not newest:
+                        return "You have the latest build.", None
+                    root = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "SensorTV")
+                    exe = install_update(*newest, root, lambda p: progress.__setitem__(0, p))
+                    return f"Build {newest[0]} installed in {os.path.dirname(exe)}", exe
+                except Exception as e:
+                    return f"Update failed: {e}\nUse Open GitHub releases to download it manually.", None
+            def tick():
+                if busy:
+                    status.configure(text="Checking GitHub..." if progress[0] is None
+                                     else f"Downloading... {progress[0]}%")
+                    self.after(300, tick)
+            def done(result):
+                busy.clear()
+                text, exe = result
+                status.configure(text=text)
+                if exe and messagebox.askyesno("SensorTV", "Update ready. Restart into the new version now?"):
+                    try:
+                        launch(exe)
+                    except OSError as e:
+                        status.configure(text=f"Could not start it: {e}")
+                    else:
+                        self.close()
+            tick()
+            self.background(work, done)
+        button(f, "Update now", update, True).pack(fill="x", pady=2)
         button(f, "Open GitHub releases",
                lambda: webbrowser.open("https://github.com/Agally2023/SensorTV/releases")).pack(fill="x", pady=2)
 
@@ -765,6 +842,8 @@ def selftest():
     assert parse_profiles("    All User Profile     : Home\n") == ["Home"]
     assert newer_release({"tag_name": "build-999999", "assets": [{"name": "SensorTV-windows.zip"}]})
     assert newer_release({"tag_name": "build-0", "assets": []}) is None
+    assert newer_release({"tag_name": "android-999999", "assets": []}) is None
+    assert find_tuners("USB Audio\nAcme DVB-T2 Stick\n") == ["Acme DVB-T2 Stick"]
     # No tuner here: the scan must move on, keep the window responsive, and stop cleanly.
     app.scan()
     assert len(app.scan_rows) == 28
@@ -788,6 +867,26 @@ def selftest():
     assert app.player.get_time() > 0, "playback did not advance"
     app.close()
     video_test()
+    update_test()
+
+
+def update_test():
+    """Real update from GitHub: find, download, verify, extract and start the published build."""
+    global VERSION
+    VERSION = 0  # so the published build counts as newer
+    try:
+        newest = latest_release()
+    except urllib.error.HTTPError as e:
+        if e.code in (403, 429):  # shared build machines can be rate limited
+            return
+        raise
+    assert newest, "no published build found"
+    exe = install_update(*newest, tempfile.mkdtemp())
+    process = launch(exe)
+    time.sleep(20)
+    running = process.poll() is None
+    kill_tree(process)
+    assert running, "downloaded build did not stay open"
 
 
 def video_test():

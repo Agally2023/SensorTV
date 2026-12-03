@@ -10,7 +10,7 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: choco install vlc -y --no-progress
-      - run: pip install pyinstaller opencv-python python-vlc
+      - run: pip install pyinstaller opencv-python python-vlc certifi
       - name: Stamp build number
         shell: pwsh
         run: (Get-Content windows/sensortv.py) -replace '^VERSION = 0 ', "VERSION = $env:GITHUB_RUN_NUMBER " | Set-Content windows/sensortv.py -Encoding utf8
