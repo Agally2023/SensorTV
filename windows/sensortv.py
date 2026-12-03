@@ -3,8 +3,17 @@ import concurrent.futures, hashlib, json, os, re, subprocess, sys, tempfile, thr
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
+APP_DIR = os.path.dirname(sys.executable if getattr(sys, "frozen", False) else os.path.abspath(__file__))
+BUNDLED_VLC = os.path.join(APP_DIR, "vlc")  # shipped in the download
+if os.path.isfile(os.path.join(BUNDLED_VLC, "libvlc.dll")):
+    os.environ["PYTHON_VLC_LIB_PATH"] = os.path.join(BUNDLED_VLC, "libvlc.dll")
+    os.environ["PYTHON_VLC_MODULE_PATH"] = BUNDLED_VLC
+    os.environ["VLC_PLUGIN_PATH"] = os.path.join(BUNDLED_VLC, "plugins")
+    os.add_dll_directory(BUNDLED_VLC)
+PLAYER_LOG = os.path.join(tempfile.gettempdir(), "SensorTV-player.log")
+
 try:
-    import vlc  # needs 64-bit VLC installed
+    import vlc  # bundled copy, otherwise an installed 64-bit VLC
 except (ImportError, OSError):
     vlc = None
 
@@ -136,6 +145,12 @@ def kill_tree(process):
         process.kill()
 
 
+def find_vlc():
+    folders = [BUNDLED_VLC] + [os.path.join(os.environ[v], "VideoLAN", "VLC")
+                               for v in ("ProgramFiles", "ProgramFiles(x86)") if v in os.environ]
+    return next((p for p in (os.path.join(f, "vlc.exe") for f in folders) if os.path.isfile(p)), None)
+
+
 def newer_release(data):
     """(build number, asset) if the GitHub release is newer than this build, else None."""
     m = re.fullmatch(r"build-(\d+)", data.get("tag_name", ""))
@@ -233,19 +248,24 @@ class App(tk.Tk):
         self.video.pack(fill="both", expand=True, padx=12)
         self.engine = self.player = None
         if vlc:
-            self.engine = vlc.Instance("--quiet", "--no-video-title-show")
+            self.engine = vlc.Instance("--no-video-title-show", "--avcodec-hw=none", "--verbose=1",
+                                       "--file-logging", f"--logfile={PLAYER_LOG}")
         if self.engine:
             self.player = self.engine.media_player_new()
             self.player.video_set_mouse_input(False)
             self.player.video_set_key_input(False)
         else:
-            label(self.video, "Install 64-bit VLC from videolan.org,\nthen restart SensorTV.", 12).place(relx=.5, rely=.5, anchor="center")
+            label(self.video, "The player could not start.\nExtract the whole zip, keeping the vlc folder\nbeside SensorTV.exe, then restart.", 12).place(relx=.5, rely=.5, anchor="center")
         row = tk.Frame(self.controls, bg=BG)
         row.pack(fill="x")
         for text, action, primary in (("Previous", lambda: self.step(-1), False), ("Play / Pause", self.pause, True),
                                       ("Stop", self.stop, False), ("Next", lambda: self.step(1), False),
                                       ("Mute", self.mute, False), ("Full screen", self.fullscreen, False)):
             button(row, text, action, primary).pack(side="left", padx=(0, 5))
+        extra = tk.Frame(self.controls, bg=BG)
+        extra.pack(fill="x", pady=(6, 0))
+        button(extra, "Open in VLC window", self.external).pack(side="left", padx=(0, 5))
+        button(extra, "Player log", self.show_log).pack(side="left")
         volume = tk.Scale(self.controls, from_=0, to=100, orient="horizontal", label="Volume", bg=BG, fg=FG,
                           troughcolor=CARD, highlightthickness=0,
                           command=lambda v: self.player and self.player.audio_set_volume(int(float(v))))
@@ -264,6 +284,32 @@ class App(tk.Tk):
         self.player.play()
         self.after(500, lambda: self.player.audio_set_volume(int(self.volume.get())))
         return True
+
+    def external(self):
+        if not self.current:
+            messagebox.showinfo("SensorTV", "Choose a channel first.")
+            return
+        name, url = self.current[0], self.current[1]
+        path = find_vlc()
+        if not path:
+            messagebox.showerror("SensorTV", "VLC was not found. Extract the whole zip again.")
+            return
+        self.stop()  # a tuner can only be used by one player
+        options = (":dvb-bandwidth=8",) if url.startswith("dvb-t2://") else self.stream_options.get(url, ())
+        subprocess.Popen([path, url, *options])
+        self.now.configure(text=f"{name}: opened in VLC")
+
+    def show_log(self):
+        try:
+            with open(PLAYER_LOG, encoding="utf-8", errors="replace") as fh:
+                text = fh.read()[-6000:]
+        except OSError:
+            text = "No log yet. Play a channel first."
+        window = tk.Toplevel(self)
+        window.title("Player log")
+        box = tk.Text(window, bg=PANEL, fg=FG, wrap="word")
+        box.insert("end", text or "The log is empty.")
+        box.pack(fill="both", expand=True)
 
     def cancel_scan(self):
         self.token_play = None  # ends pending reconnects
@@ -741,6 +787,31 @@ def selftest():
         app.update(); time.sleep(0.1)
     assert app.player.get_time() > 0, "playback did not advance"
     app.close()
+    video_test()
+
+
+def video_test():
+    """Plays a real video over HTTP in the embedded player, using only the bundled VLC."""
+    import functools, http.server, cv2, numpy
+    assert os.environ.get("PYTHON_VLC_LIB_PATH") and find_vlc().startswith(BUNDLED_VLC)
+    folder = tempfile.mkdtemp()
+    writer = cv2.VideoWriter(os.path.join(folder, "v.avi"), cv2.VideoWriter_fourcc(*"MJPG"), 25, (320, 240))
+    for i in range(500):
+        writer.write(numpy.full((240, 320, 3), i % 255, numpy.uint8))
+    writer.release()
+    class Quiet(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=folder))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    app = App(); app.update()
+    app.play(("Test", f"http://127.0.0.1:{server.server_port}/v.avi", ""))
+    end = time.time() + 30
+    while time.time() < end and not (app.player.has_vout() and app.player.get_time() > 1000):
+        app.update(); time.sleep(0.05)
+    assert app.player.has_vout() and app.player.get_time() > 1000, "no video in the embedded player"
+    app.close()
+    server.shutdown()
 
 
 if __name__ == "__main__":

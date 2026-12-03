@@ -25,3 +25,5 @@ Install 64-bit [VLC](https://www.videolan.org); SensorTV uses it for its built-i
 RTL-SDR dongle and SDR software. Connect only to networks and devices you own or may use.
 
 Windows builds are also published under **Releases**; the app's Update tab checks there.
+
+Since build 7 the Windows zip includes VLC. Extract the whole zip and keep the `vlc` folder beside `SensorTV.exe`.

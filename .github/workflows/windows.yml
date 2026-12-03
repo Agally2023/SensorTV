@@ -15,6 +15,15 @@ jobs:
         shell: pwsh
         run: (Get-Content windows/sensortv.py) -replace '^VERSION = 0 ', "VERSION = $env:GITHUB_RUN_NUMBER " | Set-Content windows/sensortv.py -Encoding utf8
       - run: pyinstaller --onefile --windowed --name SensorTV windows/sensortv.py
+      - name: Bundle VLC beside the app
+        shell: pwsh
+        run: |
+          Copy-Item "$env:ProgramFiles\VideoLAN\VLC" dist/vlc -Recurse
+          Remove-Item dist/vlc/uninstall.exe -ErrorAction SilentlyContinue
+          if (-not (Test-Path dist/vlc/COPYING.txt)) { throw "VLC licence missing" }
+          $v = (Get-Item dist/vlc/vlc.exe).VersionInfo.ProductVersion
+          "VLC $v is included under its own licence (vlc/COPYING.txt). Source: https://www.videolan.org/vlc/download-sources.html" | Set-Content dist/VLC-NOTICE.txt
+          Rename-Item "$env:ProgramFiles\VideoLAN" VideoLAN-hidden
       - name: Self-test the exe
         shell: pwsh
         run: |
@@ -23,11 +32,11 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "exit $($p.ExitCode)" }
       - name: Zip the app
         shell: pwsh
-        run: Compress-Archive -Path dist/SensorTV.exe -DestinationPath SensorTV-windows.zip
+        run: Compress-Archive -Path dist/SensorTV.exe, dist/vlc, dist/VLC-NOTICE.txt -DestinationPath SensorTV-windows.zip
       - uses: actions/upload-artifact@v4
-        with: { name: SensorTV-windows, path: dist/SensorTV.exe }
+        with: { name: SensorTV-windows, path: SensorTV-windows.zip }
       - name: Publish release
         if: github.ref == 'refs/heads/sensortv-app' || github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "build-${{ github.run_number }}" SensorTV-windows.zip --target "${{ github.sha }}" --title "SensorTV Windows build ${{ github.run_number }}" --notes "Windows app. Requires 64-bit VLC." --latest
+        run: gh release create "build-${{ github.run_number }}" SensorTV-windows.zip --target "${{ github.sha }}" --title "SensorTV Windows build ${{ github.run_number }}" --notes "Windows app. VLC is included. Extract the whole zip." --latest
