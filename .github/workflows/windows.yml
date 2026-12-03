@@ -21,10 +21,13 @@ jobs:
           $p = Start-Process dist/SensorTV.exe -ArgumentList --selftest -PassThru
           if (-not $p.WaitForExit(240000)) { taskkill /T /F /PID $p.Id; throw "timed out" }
           if ($p.ExitCode -ne 0) { throw "exit $($p.ExitCode)" }
+      - name: Zip the app
+        shell: pwsh
+        run: Compress-Archive -Path dist/SensorTV.exe -DestinationPath SensorTV-windows.zip
       - uses: actions/upload-artifact@v4
         with: { name: SensorTV-windows, path: dist/SensorTV.exe }
       - name: Publish release
         if: github.ref == 'refs/heads/sensortv-app' || github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "build-${{ github.run_number }}" dist/SensorTV.exe --target "${{ github.sha }}" --title "SensorTV Windows build ${{ github.run_number }}" --notes "Windows app. Requires 64-bit VLC." --latest
+        run: gh release create "build-${{ github.run_number }}" SensorTV-windows.zip --target "${{ github.sha }}" --title "SensorTV Windows build ${{ github.run_number }}" --notes "Windows app. Requires 64-bit VLC." --latest

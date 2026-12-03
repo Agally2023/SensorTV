@@ -105,7 +105,7 @@ def kill_tree(process):
 def newer_release(data):
     """(build number, asset) if the GitHub release is newer than this build, else None."""
     m = re.fullmatch(r"build-(\d+)", data.get("tag_name", ""))
-    asset = next((a for a in data.get("assets", []) if a.get("name") == "SensorTV.exe"), None)
+    asset = next((a for a in data.get("assets", []) if a.get("name") == "SensorTV-windows.zip"), None)
     if m and asset and int(m.group(1)) > VERSION:
         return int(m.group(1)), asset
 
@@ -574,10 +574,10 @@ class App(tk.Tk):
                         return "Download was incomplete or altered. Nothing saved."
                     folder = os.path.join(os.path.expanduser("~"), "Downloads")
                     os.makedirs(folder, exist_ok=True)
-                    path = os.path.join(folder, f"SensorTV-build-{number}.exe")
+                    path = os.path.join(folder, f"SensorTV-build-{number}.zip")
                     with open(path, "wb") as fh:
                         fh.write(data)
-                    return f"Saved to {path}. Close this app and run the new file."
+                    return f"Saved to {path}. Close this app, extract the zip and run SensorTV.exe."
                 except OSError as e:
                     return f"Download failed: {e}"
             self.background(save, lambda text: status.configure(text=text))
@@ -637,7 +637,7 @@ def selftest():
     app.fullscreen(); app.update(); app.fullscreen(); app.update()
     assert parse_networks("SSID 1 : Home\n  BSSID 1 : aa:bb\n   Signal : 80%\n") == [("Home", "80%")]
     assert parse_profiles("    All User Profile     : Home\n") == ["Home"]
-    assert newer_release({"tag_name": "build-999999", "assets": [{"name": "SensorTV.exe"}]})
+    assert newer_release({"tag_name": "build-999999", "assets": [{"name": "SensorTV-windows.zip"}]})
     assert newer_release({"tag_name": "build-0", "assets": []}) is None
     # No tuner here: the scan must move on, keep the window responsive, and stop cleanly.
     app.scan()
