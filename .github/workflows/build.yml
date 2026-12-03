@@ -19,9 +19,18 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
-        with: { name: SensorTV-apk }
-      - run: unzip SensorTV-android.zip
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.7" }
+      - name: Serve a test stream
+        run: |
+          which ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+          mkdir media && cd media
+          ffmpeg -loglevel error -f lavfi -i testsrc=size=320x240:rate=25 -t 60 -c:v libx264 -profile:v baseline -pix_fmt yuv420p -g 50 -hls_time 2 -hls_playlist_type vod v.m3u8
+          printf '#EXTM3U\n#EXTINF:-1,Test\nhttp://10.0.2.2:8000/v.m3u8\n' > list.m3u
+          nohup python3 -m http.server 8000 > /dev/null 2>&1 &
       - name: Allow hardware acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
@@ -30,12 +39,7 @@ jobs:
         with:
           api-level: 34
           arch: x86_64
-          script: |
-            adb install SensorTV.apk
-            adb shell am start -W -n com.agally.sensortv/.MainActivity
-            sleep 15
-            adb shell pidof com.agally.sensortv
-            test -z "$(adb logcat -d -b crash | grep com.agally.sensortv)"
+          script: gradle connectedDebugAndroidTest --no-daemon
   release:
     needs: [build, smoke]
     if: github.ref == 'refs/heads/sensortv-app' || github.ref == 'refs/heads/main'

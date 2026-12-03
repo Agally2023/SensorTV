@@ -40,6 +40,7 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -317,17 +318,24 @@ class MainActivity : ComponentActivity() {
         var shown = listOf<Channel>()
         var current: Channel? = null
         var retries = 0
+        var triedHls = false
 
         fun play(c: Channel) {
             handler.removeCallbacksAndMessages(null)
-            current = c; retries = 0; status.text = c.name
+            current = c; retries = 0; triedHls = false; status.text = c.name
             http.setUserAgent(c.headers["User-Agent"])
             http.setDefaultRequestProperties(c.headers.filterKeys { it != "User-Agent" })
             exo.setMediaItem(MediaItem.fromUri(c.url)); exo.prepare(); exo.play()
         }
         exo.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
-                if (retries < 2) {
+                val c = current
+                if (c != null && !triedHls && error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED) {
+                    // Some HLS addresses do not end in .m3u8, so name the format explicitly.
+                    triedHls = true
+                    exo.setMediaItem(MediaItem.Builder().setUri(c.url).setMimeType(MimeTypes.APPLICATION_M3U8).build())
+                    exo.prepare()
+                } else if (retries < 2) {
                     retries++
                     status.text = "${current?.name}: reconnecting ($retries of 2)"
                     handler.postDelayed({ exo.seekToDefaultPosition(); exo.prepare() }, 3000)
@@ -373,6 +381,10 @@ class MainActivity : ComponentActivity() {
             override fun onNothingSelected(p: AdapterView<*>?) {}
         }
 
+        val videoHeight = minOf(resources.displayMetrics.widthPixels * 9 / 16, resources.displayMetrics.heightPixels * 2 / 5)
+        fun sizeVideo(full: Boolean) {
+            video.layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, if (full) 0 else videoHeight, if (full) 1f else 0f)
+        }
         val hidden = mutableListOf<View>()
         fun fullscreen() {
             hidden.addAll((0 until content.childCount).map { content.getChildAt(it) }
@@ -382,7 +394,9 @@ class MainActivity : ComponentActivity() {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
             back.isEnabled = true
+            sizeVideo(true)
             exitFullscreen = {
+                sizeVideo(false)
                 hidden.forEach { it.visibility = View.VISIBLE }; hidden.clear()
                 requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                 window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
@@ -390,15 +404,21 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        add(video, 1f)
+        content.addView(video)
+        sizeVideo(false)
         add(row(button("Previous") { step(-1) }, button("Next") { step(1) }, button("Full screen") { fullscreen() }))
-        add(button("Open in VLC") {
+        val options = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fun option(v: View) = options.addView(v, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        val openVlc = button("Open in VLC") {
             val c = current
             if (c == null) toast("Choose a channel first") else {
                 exo.pause()
                 open(Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(c.url), "video/*").setPackage("org.videolan.vlc"))
             }
-        })
+        }
+        add(row(openVlc, button("Playlist and search") {
+            options.visibility = if (options.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        }))
         add(status)
         if (football) {
             add(row(button("FIFA+ on DAZN") { web("https://www.dazn.com") },
@@ -443,9 +463,12 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            add(url); add(row(load, working))
+            option(url); option(row(load, working))
+            if (channels.isEmpty()) load.post { load.performClick() }
         }
-        add(search); add(groups); add(list, 1f)
+        option(search); option(groups)
+        options.visibility = if (channels.isEmpty() && !football) View.VISIBLE else View.GONE
+        add(options); add(list, 1f)
         fillGroups()
     }
 
@@ -497,5 +520,7 @@ class MainActivity : ComponentActivity() {
         }
         add(text("Kenya broadcasts DVB-T2. Plug a USB DVB-T2 tuner in through an OTG adapter, then scan. This screen only identifies the device; video playback needs a driver for your exact model."))
         add(button("Scan USB") { scan() }); add(status); scan()
+        add(text("Your phone's mobile, WiFi, Bluetooth and FM radios cannot receive broadcast TV."))
+        add(button("Find tuner apps in Play Store") { web("https://play.google.com/store/search?q=DVB-T2%20USB%20tuner&c=apps") })
     }
 }
