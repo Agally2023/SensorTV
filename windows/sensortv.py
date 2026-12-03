@@ -1,5 +1,5 @@
 """SensorTV for Windows."""
-import json, os, re, subprocess, sys, tempfile, threading, time, urllib.request, wave, webbrowser
+import hashlib, json, os, re, subprocess, sys, tempfile, threading, time, urllib.request, wave, webbrowser
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
@@ -8,6 +8,8 @@ try:
 except (ImportError, OSError):
     vlc = None
 
+VERSION = 0  # set by the GitHub build
+RELEASES = "https://api.github.com/repos/Agally2023/SensorTV/releases/latest"
 PLAYLIST = "https://iptv-org.github.io/iptv/countries/ke.m3u"
 
 
@@ -50,6 +52,64 @@ def powershell(command):
     return run(["powershell", "-NoProfile", "-Command", command])
 
 
+def parse_networks(text):
+    """(name, signal) pairs from English `netsh wlan show networks mode=bssid` output."""
+    found, name = {}, None
+    for line in text.splitlines():
+        key, _, value = line.partition(":")
+        key, value = key.strip(), value.strip()
+        if re.fullmatch(r"SSID \d+", key):
+            name = value or None
+            if name:
+                found.setdefault(name, "")
+        elif key == "Signal" and name and not found[name]:
+            found[name] = value
+    return list(found.items())
+
+
+def parse_profiles(text):
+    return re.findall(r"(?:All|Current) User Profile\s*:\s*(.+?)\s*$", text, re.M)
+
+
+def probe(hz):
+    """Runs in its own process, so a stuck tuner driver cannot freeze the app. Exit 0 means signal."""
+    code = 2
+    try:
+        engine = vlc.Instance("--quiet", "--vout=dummy", "--aout=dummy")
+        player = engine.media_player_new()
+        player.set_media(engine.media_new(f"dvb-t2://frequency={hz}", ":dvb-bandwidth=8"))
+        player.play()
+        end = time.time() + 7
+        code = 1
+        while time.time() < end:
+            if player.get_time() > 0:
+                code = 0
+                break
+            time.sleep(0.2)
+    finally:
+        os._exit(code)  # skip VLC teardown, which can hang
+
+
+def self_command(*args):
+    base = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, os.path.abspath(__file__)]
+    return [*base, *args]
+
+
+def kill_tree(process):
+    if sys.platform == "win32":
+        run(["taskkill", "/T", "/F", "/PID", str(process.pid)])
+    else:
+        process.kill()
+
+
+def newer_release(data):
+    """(build number, asset) if the GitHub release is newer than this build, else None."""
+    m = re.fullmatch(r"build-(\d+)", data.get("tag_name", ""))
+    asset = next((a for a in data.get("assets", []) if a.get("name") == "SensorTV.exe"), None)
+    if m and asset and int(m.group(1)) > VERSION:
+        return int(m.group(1)), asset
+
+
 BG, PANEL, CARD, FG, MUTED, ACCENT = "#0b1020", "#121a30", "#1b2540", "#eef2ff", "#93a0c3", "#4f7cff"
 STORE = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "SensorTV.json")
 OFFICIAL = (("FIFA+ on DAZN (free content)", "https://www.dazn.com"),
@@ -65,8 +125,10 @@ def button(parent, text, command, primary=False):
 
 
 def label(parent, text, size=10, color=FG):
-    return tk.Label(parent, text=text, bg=parent["bg"], fg=color, justify="left", anchor="w",
-                    wraplength=370, font=("Segoe UI", size, "bold" if size > 12 else "normal"))
+    widget = tk.Label(parent, text=text, bg=parent["bg"], fg=color, justify="left", anchor="w",
+                      font=("Segoe UI", size, "bold" if size > 12 else "normal"))
+    widget.bind("<Configure>", lambda e: widget.configure(wraplength=max(e.width - 8, 100)))
+    return widget
 
 
 def entry(parent, variable):
@@ -78,7 +140,8 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("SensorTV")
-        self.geometry("1200x720")
+        scale = max(self.winfo_fpixels("1i") / 96, 1)
+        self.geometry(f"{min(int(1200 * scale), self.winfo_screenwidth())}x{min(int(720 * scale), self.winfo_screenheight() - 80)}")
         self.minsize(980, 600)
         self.configure(bg=BG)
         style = ttk.Style(self)
@@ -91,12 +154,12 @@ class App(tk.Tk):
         except (OSError, ValueError, TypeError):
             self.favorites = []
         self.channels, self.shown, self.current = [], [], None
-        self.scanning, self.found, self.full = False, [], False
+        self.scanning, self.full, self.probing = False, False, None
 
         self.sidebar = tk.Frame(self, bg=PANEL, width=170)
         self.sidebar.pack(side="left", fill="y")
         label(self.sidebar, "  SensorTV", 16).pack(fill="x", pady=18)
-        self.page_area = tk.Frame(self, bg=BG, width=410)
+        self.page_area = tk.Frame(self, bg=BG, width=int(410 * scale))
         self.page_area.pack(side="left", fill="y")
         self.page_area.pack_propagate(False)
         self.player_area = tk.Frame(self, bg=BG)
@@ -106,13 +169,14 @@ class App(tk.Tk):
         self.pages, self.nav = {}, {}
         for title, build in (("Live TV", self.live_tv), ("Football", self.football),
                              ("Broadcast TV", self.broadcast), ("Radio", self.radio), ("WiFi", self.wifi),
-                             ("Devices", self.devices), ("Camera", self.camera)):
+                             ("Devices", self.devices), ("Camera", self.camera),
+                             ("Update", self.update_tab)):
             page = tk.Frame(self.page_area, bg=BG, padx=14, pady=14)
             label(page, title, 18).pack(fill="x", pady=(0, 10))
             build(page)
             self.pages[title] = page
             self.nav[title] = button(self.sidebar, title, lambda t=title: self.show(t))
-            self.nav[title].pack(fill="x", padx=10, pady=3)
+            self.nav[title].pack(fill="x", padx=10, pady=2)
         self.show("Live TV")
         self.bind("<Escape>", lambda e: self.full and self.fullscreen())
         self.protocol("WM_DELETE_WINDOW", self.close)
@@ -166,8 +230,14 @@ class App(tk.Tk):
         self.after(500, lambda: self.player.audio_set_volume(int(self.volume.get())))
         return True
 
-    def play(self, channel):
+    def cancel_scan(self):
         self.scanning = False
+        if self.probing:
+            process, self.probing = self.probing, None
+            kill_tree(process)
+
+    def play(self, channel):
+        self.cancel_scan()
         self.current = channel
         url = channel[1]
         options = (":dvb-bandwidth=8",) if url.startswith("dvb-t2://") else ()
@@ -187,7 +257,7 @@ class App(tk.Tk):
                 self.play(self.current)
 
     def stop(self):
-        self.scanning = False
+        self.cancel_scan()
         if self.player:
             self.player.stop()
 
@@ -304,43 +374,72 @@ class App(tk.Tk):
         self.refresh_football = lambda: fill([c for c in self.channels if is_football(c[0], c[2])])
 
     def broadcast(self, f):
-        label(f, "Scans UHF channels 21-48 automatically. Needs a USB DVB-T2 tuner with Windows drivers "
-                 "and an antenna. Experimental.", color=MUTED).pack(fill="x")
+        label(f, "Scans UHF channels 21-48. Needs a USB DVB-T2 tuner with Windows drivers and an antenna. "
+                 "The laptop's WiFi or Bluetooth cannot receive TV. Experimental.", color=MUTED).pack(fill="x")
         row = tk.Frame(f, bg=BG); row.pack(fill="x", pady=8)
-        status = label(f, "Not scanned yet.")
+        status = label(f, "Press Auto scan.")
         status.pack(fill="x", pady=(0, 6))
-        box, fill, _, play = self.channel_list(f)
-        button(f, "Play", play, True).pack(side="bottom", anchor="w", pady=(8, 0))
+        box, fill, selected, play = self.channel_list(f)
+        button(f, "Play selected", play, True).pack(side="bottom", anchor="w", pady=(8, 0))
         box.pack(fill="both", expand=True)
+        rows = []
+        def put(i, number, hz, state):
+            keep = box.curselection()
+            rows[i] = (f"Channel {number}  {hz // 1_000_000} MHz  -  {state}", f"dvb-t2://frequency={hz}", "")
+            fill(rows)
+            for k in keep:
+                box.selection_set(k)
         def scan():
             if self.scanning:
                 return
-            self.found, self.current = [], None
-            fill([])
-            queue = uhf_frequencies()
+            if not vlc:
+                messagebox.showerror("SensorTV", "Install 64-bit VLC from videolan.org first.")
+                return
+            self.stop()
+            frequencies = uhf_frequencies()
+            rows[:] = [(f"Channel {n}  {hz // 1_000_000} MHz  -  waiting", f"dvb-t2://frequency={hz}", "")
+                       for n, hz in frequencies]
+            fill(rows)
             self.scanning = True
             token = self.token = object()
-            def next_one():
-                if not self.scanning or token is not self.token:
-                    if token is self.token:
-                        status.configure(text=f"Scan stopped. {len(self.found)} found.")
+            found = []
+            def next_one(i):
+                if token is not self.token:
                     return
-                if not queue:
-                    self.stop()
-                    status.configure(text=f"Scan finished. {len(self.found)} found.")
+                if not self.scanning:
+                    status.configure(text=f"Scan stopped. {len(found)} with signal.")
                     return
-                number, hz = queue.pop(0)
-                status.configure(text=f"Checking channel {number} ({hz // 1_000_000} MHz)...")
-                if not self.start(f"dvb-t2://frequency={hz}", (":dvb-bandwidth=8",)):
+                if i == len(frequencies):
                     self.scanning = False
+                    status.configure(text=f"Scan finished. {len(found)} with signal." if found else
+                                     "No signal found. Check that a DVB-T2 tuner and antenna are connected.")
                     return
-                def result():
-                    if self.scanning and token is self.token and self.player.get_time() > 0:
-                        self.found.append((f"Channel {number} ({hz // 1_000_000} MHz)", f"dvb-t2://frequency={hz}", ""))
-                        fill(self.found)
-                    next_one()
-                self.after(7000, result)
-            next_one()
+                number, hz = frequencies[i]
+                put(i, number, hz, "checking...")
+                box.see(i)
+                status.configure(text=f"Checking {i + 1} of {len(frequencies)}. {len(found)} with signal. "
+                                      "You can select any row to try it.")
+                process = self.probing = subprocess.Popen(self_command("--probe", str(hz)))
+                deadline = time.time() + 25
+                def poll():
+                    if token is not self.token:
+                        return
+                    code = process.poll()
+                    if self.scanning and code is None and time.time() < deadline:
+                        self.after(200, poll)
+                        return
+                    if code is None and self.probing is process:
+                        kill_tree(process)
+                    self.probing = None
+                    if code == 0:
+                        found.append(hz)
+                    state = "SIGNAL" if code == 0 else "no signal" if code == 1 else "not checked" if not self.scanning else "tuner not responding"
+                    put(i, number, hz, state)
+                    next_one(i + 1)
+                poll()
+            next_one(0)
+        self.scan = scan
+        self.scan_rows = rows
         button(row, "Auto scan", scan, True).pack(side="left")
         button(row, "Stop scan", self.stop).pack(side="left", padx=5)
 
@@ -378,30 +477,114 @@ class App(tk.Tk):
             box.insert("end", value)
         return box, show
 
+    def picker(self, f):
+        box = tk.Listbox(f, bg=PANEL, fg=FG, selectbackground=ACCENT, relief="flat", highlightthickness=0,
+                         font=("Segoe UI", 10), activestyle="none", exportselection=False)
+        def fill(lines):
+            box.delete(0, "end")
+            for line in lines:
+                box.insert("end", line)
+        return box, fill
+
     def wifi(self, f):
-        box, show = self.output(f)
-        name = tk.StringVar()
-        def command(*args):
-            self.background(lambda: run(["netsh", "wlan", *args]), show)
-        button(f, "Nearby networks", lambda: command("show", "networks", "mode=bssid"), True).pack(fill="x", pady=2)
-        button(f, "Saved networks", lambda: command("show", "profiles")).pack(fill="x", pady=2)
-        label(f, "Saved network name", color=MUTED).pack(fill="x")
-        entry(f, name).pack(fill="x", ipady=5)
-        button(f, "Connect", lambda: name.get() and command("connect", f"name={name.get()}")).pack(fill="x", pady=2)
-        button(f, "Add a new network", lambda: os.startfile("ms-settings:network-wifi")).pack(fill="x", pady=2)
-        box.pack(fill="both", expand=True, pady=5)
+        status = label(f, "Scan, select a network, then Connect.", color=MUTED)
+        box, fill = self.picker(f)
+        names = []
+        def scan(args, parse, empty):
+            names.clear()
+            fill([])
+            status.configure(text="Scanning...")
+            def done(text):
+                found = parse(text)
+                names[:] = [n for n, _ in found]
+                fill([f"{n}   {extra}" for n, extra in found])
+                status.configure(text=f"{len(found)} networks." if found else empty + "\n" + text[:300])
+            self.background(lambda: run(["netsh", "wlan", *args]), done)
+        def connect():
+            if not box.curselection():
+                return
+            name = names[box.curselection()[0]]
+            self.background(lambda: run(["netsh", "wlan", "connect", f"name={name}"]),
+                            lambda text: status.configure(text=text[:300]))
+        button(f, "Scan nearby networks", lambda: scan(["show", "networks", "mode=bssid"], parse_networks,
+               "No networks listed. Check that WiFi and Location are on."), True).pack(fill="x", pady=2)
+        button(f, "Show saved networks", lambda: scan(["show", "profiles"],
+               lambda t: [(n, "saved") for n in parse_profiles(t)], "No saved networks listed.")).pack(fill="x", pady=2)
+        status.pack(fill="x", pady=4)
+        button(f, "Add a new network", lambda: os.startfile("ms-settings:network-wifi")).pack(side="bottom", fill="x", pady=2)
+        button(f, "Connect to selected (saved only)", connect, True).pack(side="bottom", fill="x", pady=2)
+        box.pack(fill="both", expand=True)
 
     def devices(self, f):
-        box, show = self.output(f)
-        row = tk.Frame(f, bg=BG)
-        row.pack(fill="x")
+        status = label(f, "Scan to list devices.", color=MUTED)
+        box, fill = self.picker(f)
         def listing(kind):
+            fill([])
+            status.configure(text="Scanning...")
+            def done(text):
+                lines = [l.strip() for l in text.splitlines() if l.strip()]
+                fill(lines)
+                status.configure(text=f"{len(lines)} entries.")
             self.background(lambda: powershell(
-                f"Get-PnpDevice -PresentOnly -Class {kind} | Format-Table Status,FriendlyName -AutoSize | Out-String -Width 200"), show)
-        button(row, "Bluetooth", lambda: listing("Bluetooth"), True).pack(side="left")
-        button(row, "USB and tuners", lambda: listing("USB,Media")).pack(side="left", padx=5)
-        button(row, "Pair", lambda: os.startfile("ms-settings:bluetooth")).pack(side="left")
-        box.pack(fill="both", expand=True, pady=5)
+                f"Get-PnpDevice -PresentOnly -Class {kind} | ForEach-Object {{ \"$($_.FriendlyName)  [$($_.Status)]\" }}"), done)
+        button(f, "Scan Bluetooth", lambda: listing("Bluetooth"), True).pack(fill="x", pady=2)
+        button(f, "Scan USB and tuners", lambda: listing("USB,Media")).pack(fill="x", pady=2)
+        status.pack(fill="x", pady=4)
+        button(f, "Pair or connect in Windows", lambda: os.startfile("ms-settings:bluetooth")).pack(side="bottom", fill="x", pady=2)
+        box.pack(fill="both", expand=True)
+
+    def update_tab(self, f):
+        label(f, f"Installed build: {VERSION}", color=MUTED).pack(fill="x")
+        status = label(f, "Updates come from github.com/Agally2023/SensorTV.")
+        status.pack(fill="x", pady=8)
+        latest = []
+        def fetch(url):
+            return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "SensorTV"}), timeout=60)
+        def check():
+            status.configure(text="Checking GitHub...")
+            def read():
+                try:
+                    with fetch(RELEASES) as r:
+                        return newer_release(json.load(r))
+                except (OSError, ValueError) as e:
+                    return str(e)
+            def done(result):
+                latest.clear()
+                if isinstance(result, str):
+                    status.configure(text=f"Could not check: {result}")
+                elif result:
+                    latest.append(result)
+                    status.configure(text=f"Build {result[0]} is available.")
+                else:
+                    status.configure(text="You have the latest build.")
+            self.background(read, done)
+        def download():
+            if not latest:
+                status.configure(text="Check for updates first.")
+                return
+            number, asset = latest[0]
+            status.configure(text="Downloading...")
+            def save():
+                try:
+                    with fetch(asset["browser_download_url"]) as r:
+                        data = r.read()
+                    digest = asset.get("digest") or ""
+                    if len(data) != asset["size"] or (digest.startswith("sha256:")
+                            and hashlib.sha256(data).hexdigest() != digest[7:]):
+                        return "Download was incomplete or altered. Nothing saved."
+                    folder = os.path.join(os.path.expanduser("~"), "Downloads")
+                    os.makedirs(folder, exist_ok=True)
+                    path = os.path.join(folder, f"SensorTV-build-{number}.exe")
+                    with open(path, "wb") as fh:
+                        fh.write(data)
+                    return f"Saved to {path}. Close this app and run the new file."
+                except OSError as e:
+                    return f"Download failed: {e}"
+            self.background(save, lambda text: status.configure(text=text))
+        button(f, "Check for updates", check, True).pack(fill="x", pady=2)
+        button(f, "Download update", download).pack(fill="x", pady=2)
+        button(f, "Open GitHub releases",
+               lambda: webbrowser.open("https://github.com/Agally2023/SensorTV/releases")).pack(fill="x", pady=2)
 
     def camera(self, f):
         label(f, "Webcam motion detection. Press Q in the video window to stop.", color=MUTED).pack(fill="x")
@@ -410,8 +593,7 @@ class App(tk.Tk):
         level.set(50)
         level.pack(fill="x", pady=10)
         def start():
-            args = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, os.path.abspath(__file__)]
-            subprocess.Popen([*args, "--camera", str(level.get())])
+            subprocess.Popen(self_command("--camera", str(level.get())))
         button(f, "Start camera", start, True).pack(anchor="w")
 
 
@@ -453,6 +635,21 @@ def selftest():
         app.show(title)
         app.update()
     app.fullscreen(); app.update(); app.fullscreen(); app.update()
+    assert parse_networks("SSID 1 : Home\n  BSSID 1 : aa:bb\n   Signal : 80%\n") == [("Home", "80%")]
+    assert parse_profiles("    All User Profile     : Home\n") == ["Home"]
+    assert newer_release({"tag_name": "build-999999", "assets": [{"name": "SensorTV.exe"}]})
+    assert newer_release({"tag_name": "build-0", "assets": []}) is None
+    # No tuner here: the scan must move on, keep the window responsive, and stop cleanly.
+    app.scan()
+    assert len(app.scan_rows) == 28
+    end, longest = time.time() + 90, 0
+    while time.time() < end and "waiting" in app.scan_rows[1][0] + app.scan_rows[2][0] or "checking" in app.scan_rows[1][0]:
+        started = time.time(); app.update(); longest = max(longest, time.time() - started)
+        assert time.time() < end, "scan did not advance"
+        time.sleep(0.05)
+    assert longest < 5, f"window froze for {longest:.1f}s"
+    print([r[0] for r in app.scan_rows[:3]])
+    app.stop(); app.update()
     path = os.path.join(tempfile.mkdtemp(), "tone.wav")
     with wave.open(path, "wb") as w:
         w.setnchannels(1); w.setsampwidth(2); w.setframerate(8000); w.writeframes(bytes(160000))
@@ -469,6 +666,8 @@ def selftest():
 if __name__ == "__main__":
     if "--selftest" in sys.argv:
         selftest()
+    elif "--probe" in sys.argv:
+        probe(int(sys.argv[-1]))
     elif "--camera" in sys.argv:
         camera_window(float(sys.argv[-1]))
     else:
