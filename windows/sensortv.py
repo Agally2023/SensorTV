@@ -1,5 +1,5 @@
 """SensorTV for Windows."""
-import hashlib, json, os, re, subprocess, sys, tempfile, threading, time, urllib.request, wave, webbrowser
+import concurrent.futures, hashlib, json, os, re, subprocess, sys, tempfile, threading, time, urllib.request, wave, webbrowser
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
@@ -26,6 +26,40 @@ def parse_m3u(text):
                 channels.append((info[0] or line, line, info[1]))
             info = None
     return channels
+
+
+def parse_options(text):
+    """Per-stream VLC options a playlist declares: only user agent and referrer are accepted."""
+    options, pending = {}, []
+    for line in text.splitlines():
+        line = line.strip()
+        m = re.match(r"#EXTVLCOPT:(http-user-agent|http-referrer)=(.+)", line)
+        if line.startswith("#EXTINF"):
+            pending = []
+        elif m:
+            pending.append(f":{m.group(1)}={m.group(2)}")
+        elif line and not line.startswith("#"):
+            if pending:
+                options[line] = tuple(pending)
+            pending = []
+    return options
+
+
+def reachable(url, options=()):
+    """Whether a web stream answers now. Other protocols cannot be checked this way, so they stay."""
+    if not url.lower().startswith(("http://", "https://")):
+        return True
+    names = {":http-user-agent": "User-Agent", ":http-referrer": "Referer"}
+    headers = {"User-Agent": "VLC/3.0"}
+    for option in options:
+        key, _, value = option.partition("=")
+        headers[names[key]] = value
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=10) as r:
+            start = r.read(512).lstrip().lower()
+        return bool(start) and not start.startswith((b"<!doctype html", b"<html"))
+    except Exception:
+        return False
 
 
 def is_football(name, group):
@@ -79,7 +113,7 @@ def probe(hz):
         player = engine.media_player_new()
         player.set_media(engine.media_new(f"dvb-t2://frequency={hz}", ":dvb-bandwidth=8"))
         player.play()
-        end = time.time() + 7
+        end = time.time() + 15
         code = 1
         while time.time() < end:
             if player.get_time() > 0:
@@ -154,6 +188,7 @@ class App(tk.Tk):
         except (OSError, ValueError, TypeError):
             self.favorites = []
         self.channels, self.shown, self.current = [], [], None
+        self.stream_options, self.retries, self.token_play = {}, 0, None
         self.scanning, self.full, self.probing = False, False, None
 
         self.sidebar = tk.Frame(self, bg=PANEL, width=170)
@@ -231,6 +266,7 @@ class App(tk.Tk):
         return True
 
     def cancel_scan(self):
+        self.token_play = None  # ends pending reconnects
         self.scanning = False
         if self.probing:
             process, self.probing = self.probing, None
@@ -240,13 +276,27 @@ class App(tk.Tk):
         self.cancel_scan()
         self.current = channel
         url = channel[1]
-        options = (":dvb-bandwidth=8",) if url.startswith("dvb-t2://") else ()
+        if url.startswith("dvb-t2://"):
+            options = (":dvb-bandwidth=8", ":live-caching=2000")
+        else:
+            options = (":network-caching=5000", ":http-reconnect", *self.stream_options.get(url, ()))
+        self.retries = 0
         if self.start(url, options):
             self.now.configure(text=channel[0])
-            self.after(12000, lambda: self.check(channel))
+            self.token_play = token = object()
+            self.after(8000, lambda: self.check(channel, options, token))
 
-    def check(self, channel):
-        if self.current == channel and str(self.player.get_state()) in ("State.Error", "State.Ended"):
+    def check(self, channel, options, token):
+        if token is not self.token_play or self.current != channel:
+            return
+        if str(self.player.get_state()) not in ("State.Error", "State.Ended"):
+            self.after(3000, lambda: self.check(channel, options, token))
+        elif self.retries < 2:
+            self.retries += 1
+            self.now.configure(text=f"{channel[0]}: reconnecting ({self.retries} of 2)")
+            self.start(channel[1], options)
+            self.after(8000, lambda: self.check(channel, options, token))
+        else:
             self.now.configure(text=f"{channel[0]}: stream unavailable")
 
     def pause(self):
@@ -326,10 +376,13 @@ class App(tk.Tk):
             def read():
                 if where.lower().startswith(("http://", "https://")):
                     with urllib.request.urlopen(where, timeout=20) as r:
-                        return parse_m3u(r.read().decode("utf-8", "replace"))
-                with open(where, encoding="utf-8", errors="replace") as fh:
-                    return parse_m3u(fh.read())
-            def done(found):
+                        text = r.read().decode("utf-8", "replace")
+                else:
+                    with open(where, encoding="utf-8", errors="replace") as fh:
+                        text = fh.read()
+                return parse_m3u(text), parse_options(text)
+            def done(result):
+                found, self.stream_options = result
                 self.channels = [c for c in found if is_stream(c[1])]
                 groups["values"] = ["All groups", "Favorites", *sorted({c[2] for c in self.channels if c[2]})]
                 group.set("All groups")
@@ -358,6 +411,28 @@ class App(tk.Tk):
                 refresh()
         button(top, "Load channels", load, True).pack(side="left")
         button(top, "Open file", browse).pack(side="left", padx=5)
+        def find_working():
+            pool, options = list(self.channels), dict(self.stream_options)
+            if not pool or str(working["state"]) == "disabled":
+                return
+            working.configure(state="disabled", text="Checking...")
+            def test():
+                with concurrent.futures.ThreadPoolExecutor(16) as workers:
+                    ok = workers.map(lambda c: reachable(c[1], options.get(c[1], ())), pool)
+                    return [c for c, good in zip(pool, ok) if good]
+            def done(good):
+                working.configure(state="normal", text="Show working only")
+                if pool != self.channels:
+                    return  # another playlist was loaded meanwhile
+                self.channels = good
+                group.set("All groups")
+                refresh()
+                self.refresh_football()
+                messagebox.showinfo("SensorTV", f"{len(good)} of {len(pool)} channels answered. "
+                                                "Press Load channels to restore the full list.")
+            self.background(test, done)
+        working = button(top, "Show working only", find_working)
+        working.pack(side="left")
         button(bottom, "Play", play, True).pack(side="left")
         button(bottom, "Add / remove favorite", favorite).pack(side="left", padx=5)
         search.trace_add("write", refresh)
@@ -411,6 +486,9 @@ class App(tk.Tk):
                     return
                 if i == len(frequencies):
                     self.scanning = False
+                    rows.sort(key=lambda r: not r[0].endswith("SIGNAL"))
+                    fill(rows)
+                    box.see(0)
                     status.configure(text=f"Scan finished. {len(found)} with signal." if found else
                                      "No signal found. Check that a DVB-T2 tuner and antenna are connected.")
                     return
@@ -420,7 +498,7 @@ class App(tk.Tk):
                 status.configure(text=f"Checking {i + 1} of {len(frequencies)}. {len(found)} with signal. "
                                       "You can select any row to try it.")
                 process = self.probing = subprocess.Popen(self_command("--probe", str(hz)))
-                deadline = time.time() + 25
+                deadline = time.time() + 35
                 def poll():
                     if token is not self.token:
                         return
@@ -625,6 +703,8 @@ def selftest():
     sample = '#EXTM3U\n#EXTINF:-1 group-title="a,b",One\nhttp://x/1\n#EXTINF:-1,Two\n#X\nhttp://x/2\n'
     assert parse_m3u(sample) == [("One", "http://x/1", "a,b"), ("Two", "http://x/2", "")]
     assert is_stream("HTTPS://x") and not is_stream("--intf=dummy") and not is_stream("C:\\a.exe")
+    assert parse_options("#EXTINF:-1,A\n#EXTVLCOPT:http-user-agent=X\n#EXTVLCOPT:sout=bad\nhttp://a") == {"http://a": (":http-user-agent=X",)}
+    assert not reachable("http://127.0.0.1:9/none") and reachable("udp://x")
     assert is_football("X", "Sports") and not is_football("News", "")
     assert uhf_frequencies()[0] == (21, 474_000_000) and uhf_frequencies()[-1] == (48, 690_000_000)
     import cv2  # confirms the camera library is bundled
@@ -642,7 +722,7 @@ def selftest():
     # No tuner here: the scan must move on, keep the window responsive, and stop cleanly.
     app.scan()
     assert len(app.scan_rows) == 28
-    end, longest = time.time() + 90, 0
+    end, longest = time.time() + 120, 0
     while time.time() < end and "waiting" in app.scan_rows[1][0] + app.scan_rows[2][0] or "checking" in app.scan_rows[1][0]:
         started = time.time(); app.update(); longest = max(longest, time.time() - started)
         assert time.time() < end, "scan did not advance"
