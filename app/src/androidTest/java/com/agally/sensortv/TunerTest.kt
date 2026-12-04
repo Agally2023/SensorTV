@@ -21,7 +21,7 @@ class TunerTest {
         val loopback = InetAddress.getByName(null)
         val control = ServerSocket(0, 1, loopback)
         val transfer = ServerSocket(0, 1, loopback)
-        @Volatile var tuned = 0L
+        val tuned = java.util.concurrent.atomic.AtomicLong()
         thread(isDaemon = true) {
             runCatching {
                 val s = control.accept()
@@ -30,8 +30,8 @@ class TunerTest {
                 while (true) {
                     val command = input.readUnsignedByte()
                     val values = LongArray(input.readUnsignedByte()) { input.readLong() }
-                    if (command == 2) tuned = values[0]
-                    val reply = if (command == 3) longArrayOf(1, 0, 0, 0, 0, 0, 0, 0, if (tuned == 474_000_000L) 1 else 0)
+                    if (command == 2) tuned.set(values[0])
+                    val reply = if (command == 3) longArrayOf(1, 0, 0, 0, 0, 0, 0, 0, if (tuned.get() == 474_000_000L) 1 else 0)
                         else longArrayOf(1)
                     output.writeByte(command); output.writeByte(reply.size)
                     reply.forEach { output.writeLong(it) }
