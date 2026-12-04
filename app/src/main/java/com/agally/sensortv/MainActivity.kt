@@ -103,7 +103,7 @@ class MainActivity : ComponentActivity() {
             orientation = LinearLayout.VERTICAL; fitsSystemWindows = true; setBackgroundColor(BG)
         }
         val bar = LinearLayout(this)
-        listOf("Live TV", "Football", "Camera", "WiFi", "Tuner", "Update", "FIFA+").forEachIndexed { i, title ->
+        listOf("Live TV", "Football", "Camera", "WiFi", "Tuner", "Update", "FIFA+", "Kenya Live").forEachIndexed { i, title ->
             val b = button(title) { show(i) }
             tabButtons.add(b)
             bar.addView(b, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { setMargins(6, 8, 6, 8) })
@@ -137,7 +137,7 @@ class MainActivity : ComponentActivity() {
         tab = i
         content.removeAllViews()
         tabButtons.forEachIndexed { n, b -> paint(b, n == i) }
-        when (i) { 0 -> liveTv(false); 1 -> liveTv(true); 2 -> camera(); 3 -> wifi(); 4 -> tuner(); 5 -> update(); else -> fifa() }
+        when (i) { 0 -> liveTv(false); 1 -> liveTv(true); 2 -> camera(); 3 -> wifi(); 4 -> tuner(); 5 -> update(); 6 -> fifa(); else -> kenya() }
     }
 
     private fun text(value: String) = TextView(this).apply { text = value; textSize = 16f; setPadding(32, 16, 32, 16) }
@@ -488,6 +488,26 @@ class MainActivity : ComponentActivity() {
         options.visibility = if (channels.isEmpty() && !football) View.VISIBLE else View.GONE
         add(options); add(list, 1f)
         fillGroups()
+    }
+
+    // ---- Official Kenyan broadcasters ----
+    private fun kenya() {
+        val page = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fun add(v: View) = page.addView(v, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, 6, 0, 6) })
+        add(text("Opens the broadcaster's site in your browser. Needs internet; no tuner. Video can use roughly 0.5-1 GB an hour, so prefer Wi-Fi or radio."))
+        val network = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        add(text(if (network.activeNetwork == null) "No internet connection."
+            else if (network.isActiveNetworkMetered) "Connected on metered data: charges may apply."
+            else "Connected on an unmetered network."))
+        add(text("Television"))
+        add(button("Citizen TV") { web("https://citizen.digital/live-events") })
+        add(button("KTN News") { web("https://www.standardmedia.co.ke/ktnnews") })
+        add(button("KBC") { web("https://www.kbc.co.ke") })
+        add(button("NTV Kenya (YouTube search)") { web("https://www.youtube.com/results?search_query=NTV+Kenya+live") })
+        add(text("Radio"))
+        add(button("Radio Citizen") { web("https://citizen.digital/citizen-sounds/852") })
+        add(button("Capital FM") { web("https://www.capitalfm.co.ke/listenlive") })
+        content.addView(ScrollView(this).apply { addView(page) }, LinearLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
     }
 
     // ---- FIFA+ on DAZN ----

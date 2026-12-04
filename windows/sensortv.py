@@ -266,6 +266,10 @@ OFFICIAL = (("FIFA+ on DAZN (free content)", "https://www.dazn.com"),
             ("DStv Stream (subscription)", "https://www.dstv.com"))
 
 
+KENYA_TV = (("Citizen TV", "https://citizen.digital/live-events"), ("KTN News", "https://www.standardmedia.co.ke/ktnnews"), ("KBC", "https://www.kbc.co.ke"), ("NTV Kenya (YouTube search)", "https://www.youtube.com/results?search_query=NTV+Kenya+live"))
+KENYA_RADIO = (("Radio Citizen", "https://citizen.digital/citizen-sounds/852"), ("Capital FM", "https://www.capitalfm.co.ke/listenlive"))
+
+
 def button(parent, text, command, primary=False):
     return tk.Button(parent, text=text, command=command, bg=ACCENT if primary else CARD, fg=FG,
                      activebackground=ACCENT, activeforeground=FG, relief="flat", bd=0,
@@ -320,7 +324,7 @@ class App(tk.Tk):
         self.build_player()
 
         self.pages, self.nav = {}, {}
-        for title, build in (("Live TV", self.live_tv), ("Football", self.football), ("FIFA+", self.fifa),
+        for title, build in (("Live TV", self.live_tv), ("Kenya Live", self.kenya), ("Football", self.football), ("FIFA+", self.fifa),
                              ("Broadcast TV", self.broadcast), ("Radio", self.radio), ("WiFi", self.wifi),
                              ("Devices", self.devices), ("Camera", self.camera),
                              ("Update", self.update_tab)):
@@ -601,6 +605,13 @@ class App(tk.Tk):
         label(f, "FIFA+ content is on DAZN. Sign in with your DAZN account. It plays in DAZN's own window, "
                  "and what is free or available depends on DAZN and your country.", color=MUTED).pack(fill="x")
         button(f, "Open FIFA+ on DAZN", open_dazn, True).pack(fill="x", pady=10)
+
+    def kenya(self, f):
+        label(f, "Opens the broadcaster's site in your browser. Needs internet; no tuner. Video can use roughly 0.5-1 GB an hour, so prefer Wi-Fi or radio.", color=MUTED).pack(fill="x")
+        for heading, links in (("Television", KENYA_TV), ("Radio", KENYA_RADIO)):
+            label(f, heading, color=MUTED).pack(fill="x", pady=(10, 2))
+            for name, url in links:
+                button(f, name, lambda u=url: webbrowser.open(u)).pack(fill="x", pady=2)
 
     def broadcast(self, f):
         label(f, "Scans UHF channels 21-48. Needs a USB DVB-T2 tuner with Windows drivers and an antenna. "
