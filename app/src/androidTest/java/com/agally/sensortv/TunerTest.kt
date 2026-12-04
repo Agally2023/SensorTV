@@ -59,6 +59,8 @@ class TunerTest {
         lateinit var player: ExoPlayer
         instrumentation.runOnMainSync {
             player = ExoPlayer.Builder(instrumentation.targetContext).build()
+            // Video is only decoded when there is somewhere to draw it.
+            player.setVideoSurface(android.view.Surface(android.graphics.SurfaceTexture(false)))
             player.setMediaSource(dvbSource(client, found[1])); player.prepare(); player.play()
         }
         var state = ""
