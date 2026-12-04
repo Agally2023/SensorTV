@@ -1,6 +1,8 @@
 package com.agally.sensortv
 
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.*
@@ -57,10 +59,13 @@ class TunerTest {
         assertEquals(listOf("First", "Second"), found.map { it.name })
         client.select(found[1])
         lateinit var player: ExoPlayer
-        instrumentation.runOnMainSync {
+        val scenario = ActivityScenario.launch(MainActivity::class.java)
+        scenario.onActivity { activity ->
+            // Video is only decoded when there is a real view to draw it.
+            val view = PlayerView(activity)
+            activity.setContentView(view)
             player = ExoPlayer.Builder(instrumentation.targetContext).build()
-            // Video is only decoded when there is somewhere to draw it.
-            player.setVideoSurface(android.view.Surface(android.graphics.SurfaceTexture(false)))
+            view.player = player
             player.setMediaSource(dvbSource(client, found[1])); player.prepare(); player.play()
         }
         var state = ""
@@ -75,6 +80,7 @@ class TunerTest {
         }
         instrumentation.runOnMainSync { player.release() }
         client.close()
+        scenario.close()
         assertTrue(state, playing)
     }
 }
