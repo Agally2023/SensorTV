@@ -31,6 +31,12 @@ jobs:
           ffmpeg -loglevel error -f lavfi -i testsrc=size=320x240:rate=25 -t 60 -c:v libx264 -profile:v baseline -pix_fmt yuv420p -g 50 -hls_time 2 -hls_playlist_type vod v.m3u8
           printf '#EXTM3U\n#EXTINF:-1,Test\nhttp://10.0.2.2:8000/v.m3u8\n' > list.m3u
           nohup python3 -m http.server 8000 > /dev/null 2>&1 &
+          cd .. && mkdir -p app/src/androidTest/assets
+          # A two-channel broadcast multiplex, like a tuner would deliver.
+          ffmpeg -loglevel error -f lavfi -i testsrc=size=320x240:rate=25 -f lavfi -i testsrc2=size=640x360:rate=25 -f lavfi -i sine \
+            -t 40 -map 0:v -map 1:v -map 2:a -map 2:a -c:v libx264 -profile:v baseline -pix_fmt yuv420p -g 25 -b:v 400k -c:a mp2 -b:a 96k \
+            -program program_num=1:title=First:st=0:st=2 -program program_num=2:title=Second:st=1:st=3 \
+            -metadata service_provider=test -muxrate 1500k -f mpegts app/src/androidTest/assets/mux.ts
       - name: Allow hardware acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules

@@ -693,6 +693,11 @@ class App(tk.Tk):
         extra = tk.Frame(f, bg=BG); extra.pack(fill="x", pady=(0, 6), before=status)
         button(extra, "Detect tuner", detect).pack(side="left")
         button(extra, "Scan log", scan_log).pack(side="left", padx=5)
+        drivers = tk.Frame(f, bg=BG); drivers.pack(fill="x", pady=(0, 6), before=status)
+        button(drivers, "Find drivers (Windows Update)",
+               lambda: os.startfile("ms-settings:windowsupdate-optionalupdates")).pack(side="left")
+        button(drivers, "Device Manager",
+               lambda: subprocess.Popen(["mmc", "devmgmt.msc"], shell=True)).pack(side="left", padx=5)
         self.scan_rows = rows
         button(row, "Auto scan", scan, True).pack(side="left")
         button(row, "Stop scan", self.stop).pack(side="left", padx=5)

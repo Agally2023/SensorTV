@@ -76,6 +76,22 @@ class MainActivity : ComponentActivity() {
     private var screen = 0 // bumps on every tab change so late callbacks are ignored
     @Volatile private var sensitivity = 50
 
+    private var dvb: DvbClient? = null
+    private var dvbPorts: Pair<Int, Int>? = null
+    private var services = listOf<Service>()
+    private var wanted: Service? = null // play this once the driver connects
+    private val openDriver = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val control = r.data?.getIntExtra("ControlPort", 0) ?: 0
+        val transfer = r.data?.getIntExtra("TransferPort", 0) ?: 0
+        if (r.resultCode == RESULT_OK && control > 0 && transfer > 0) {
+            dvbPorts = control to transfer
+            show(4)
+        } else {
+            val code = r.data?.getStringExtra("ErrorCode")
+            toast(if (code != null) "Tuner driver: $code" else "Tuner was not opened")
+        }
+    }
+
     private val askCamera = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         if (it) show(2) else toast("Camera permission is needed for this tab")
     }
@@ -112,6 +128,7 @@ class MainActivity : ComponentActivity() {
         handler.removeCallbacksAndMessages(null)
         cameraProvider?.unbindAll()
         player?.release(); player = null
+        dvb?.close(); dvb = null
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
@@ -546,17 +563,110 @@ class MainActivity : ComponentActivity() {
         add(text("Unzip it in My Files. Uninstall the old SensorTV before installing the new APK (this clears favorites)."))
     }
 
-    // ---- USB tuner ----
-    private fun tuner() {
-        val status = text("")
-        fun scan() {
-            val devices = (getSystemService(Context.USB_SERVICE) as UsbManager).deviceList.values
-            status.text = if (devices.isEmpty()) "No USB device found."
-            else devices.joinToString("\n") { "%s (vendor %04x, product %04x)".format(it.productName ?: "USB device", it.vendorId, it.productId) }
+    // ---- USB tuner, through the separately installed DVB-T Driver app ----
+    private fun startDriver() {
+        dvb?.close(); dvb = null
+        try {
+            openDriver.launch(Intent(Intent.ACTION_VIEW).setData(Uri.Builder().scheme("dtvdriver").build()))
+        } catch (e: android.content.ActivityNotFoundException) {
+            toast("Install the DVB-T Driver app first")
         }
-        add(text("Kenya broadcasts DVB-T2. Plug a USB DVB-T2 tuner in through an OTG adapter, then scan. This screen only identifies the device; video playback needs a driver for your exact model."))
-        add(button("Scan USB") { scan() }); add(status); scan()
-        add(text("Your phone's mobile, WiFi, Bluetooth and FM radios cannot receive broadcast TV."))
-        add(button("Find tuner apps in Play Store") { web("https://play.google.com/store/search?q=DVB-T2%20USB%20tuner&c=apps") })
+    }
+
+    private fun tuner() {
+        keepOn()
+        val mine = screen
+        val status = text("Plug in a supported tuner with an OTG adapter and antenna, then press Scan.")
+        val video = PlayerView(this)
+        val list = ListView(this)
+        val exo = ExoPlayer.Builder(this).build()
+        player = exo
+        video.player = exo
+        exo.addListener(object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) {
+                status.text = "Could not play this channel (${error.errorCodeName}). Check the signal."
+            }
+        })
+        fun showServices() {
+            list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, services.map {
+                "${it.name}   ${it.frequency / 1_000_000} MHz${if (it.encrypted) "   (encrypted)" else ""}"
+            })
+        }
+        fun play(client: DvbClient, s: Service) {
+            if (s.encrypted) { status.text = "${s.name} is encrypted and cannot be played."; return }
+            exo.stop()
+            status.text = "Tuning ${s.name}..."
+            thread {
+                val tuned = runCatching { client.select(s) }
+                runOnUiThread {
+                    if (mine != screen) return@runOnUiThread
+                    tuned.onSuccess {
+                        status.text = s.name
+                        exo.setMediaSource(dvbSource(client, s)); exo.prepare(); exo.play()
+                    }.onFailure { status.text = "Tuner connection lost. Press Scan again." }
+                }
+            }
+        }
+        list.setOnItemClickListener { _, _, i, _ ->
+            val client = dvb
+            if (client == null || client.closed) { wanted = services[i]; startDriver() }
+            else if (list.isEnabled) play(client, services[i])
+        }
+
+        fun connect(ports: Pair<Int, Int>) {
+            val selected = wanted
+            wanted = null
+            status.text = "Connecting to the tuner..."
+            list.isEnabled = false
+            thread {
+                val result = runCatching {
+                    val client = DvbClient(ports.first, ports.second)
+                    runOnUiThread { if (mine == screen) dvb = client else client.close() }
+                    if (selected == null) {
+                        val found = mutableListOf<Service>()
+                        val frequencies = uhfFrequencies()
+                        for ((i, f) in frequencies.withIndex()) {
+                            if (mine != screen || client.closed) break
+                            runOnUiThread {
+                                if (mine == screen) status.text = "Scanning ${f / 1_000_000} MHz (${i + 1}/${frequencies.size}). ${found.size} channels."
+                            }
+                            // DVB-T2 first, then DVB-T.
+                            val here = client.scan(f, 1).ifEmpty { client.scan(f, 0, 1500) }
+                            if (here.isNotEmpty()) {
+                                found.addAll(here)
+                                val copy = found.toList()
+                                runOnUiThread { if (mine == screen) { services = copy; showServices() } }
+                            }
+                        }
+                        if (found.isEmpty() && client.closed) throw java.io.IOException("closed")
+                        found.size
+                    } else -1
+                }
+                runOnUiThread {
+                    if (mine != screen) return@runOnUiThread
+                    list.isEnabled = true
+                    result.onSuccess { count ->
+                        if (selected != null) dvb?.let { play(it, selected) }
+                        else status.text = if (count == 0) "No channels found. Check the antenna and tuner model."
+                            else "$count channels found. Tap one to watch."
+                    }.onFailure { status.text = "Tuner connection lost. Press Scan again." }
+                }
+            }
+        }
+
+        add(row(button("Scan for channels") { wanted = null; services = emptyList(); showServices(); startDriver() },
+            button("Stop") { show(4) }))
+        add(row(button("Install tuner driver") { web("https://play.google.com/store/apps/details?id=info.martinmarinov.dvbdriver") },
+            button("USB devices") {
+                val devices = (getSystemService(Context.USB_SERVICE) as UsbManager).deviceList.values
+                status.text = if (devices.isEmpty()) "No USB device found." else devices.joinToString("\n") {
+                    "%s (vendor %04x, product %04x)".format(it.productName ?: "USB device", it.vendorId, it.productId)
+                }
+            }))
+        add(status)
+        content.addView(video, LinearLayout.LayoutParams(MATCH_PARENT, resources.displayMetrics.heightPixels / 3))
+        add(list, 1f)
+        showServices()
+        dvbPorts?.let { dvbPorts = null; connect(it) }
     }
 }

@@ -13,4 +13,11 @@ class LogicTest {
         assertEquals(12, androidBuild("android-12"))
         assertNull(androidBuild("build-7"))
     }
+
+    @Test fun patRoundTrip() {
+        val sections = Sections().feed(patPacket(7, 0x123, 0))
+        assertEquals(mapOf(7 to 0x123), parsePat(sections.single()))
+        assertEquals(474_000_000L, uhfFrequencies().first())
+        assertEquals(690_000_000L, uhfFrequencies().last())
+    }
 }
